@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#101318</color>
+    <color name="ink">#E3E2E9</color>
+    <color name="mint">#29446F</color>
+    <color name="widget_text_primary">#E8EAED</color>
+    <color name="widget_text_secondary">#B8C0CC</color>
+    <color name="widget_accent">#A8C7FA</color>
+    <color name="widget_warn">#FDD663</color>
+    <color name="widget_danger">#F2B8B5</color>
+</resources>

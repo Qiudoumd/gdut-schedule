@@ -1,0 +1,25 @@
+# Build artifacts & local SDK/JDK toolchain
+dist/
+tools/build/
+native-android/assets/
+
+# Keystores, certificates & packages
+*.apk
+*.aab
+*.apks
+*.idsig
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+
+# Node & logs
+node_modules/
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

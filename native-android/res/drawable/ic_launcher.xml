@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#182B25" android:pathData="M0,0h108v108h-108z" />
+    <!-- A compact calendar card, with a brick-red weekend column. -->
+    <path android:fillColor="#F4F0E7" android:pathData="M21,20h66a9,9 0,0 1,9 9v58a9,9 0,0 1,-9 9h-66a9,9 0,0 1,-9 -9v-58a9,9 0,0 1,9 -9z" />
+    <path android:fillColor="#EAB95F" android:pathData="M21,20h66a9,9 0,0 1,9 9v13h-84v-13a9,9 0,0 1,9 -9z" />
+    <path android:fillColor="#182B25" android:pathData="M28,12h7v18h-7zM73,12h7v18h-7z" />
+    <path android:fillColor="#B8473D" android:pathData="M74,51h13v36h-13z" />
+    <path android:fillColor="#182B25" android:pathData="M29,52h10v8h-10zM45,52h10v8h-10zM61,52h8v8h-8zM29,67h10v8h-10zM45,67h10v8h-10zM61,67h8v8h-8zM29,82h10v8h-10zM45,82h10v8h-10z" />
+</vector>

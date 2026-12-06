@@ -1,0 +1,260 @@
+const GRADE_FIELDS = {
+  course: ["kcmc", "course"],
+  score: ["zcj", "score"],
+  gpa: ["cjjd", "gpaText", "gpa"],
+  credit: ["xf", "creditText", "credit"],
+  hours: ["zxs", "hours"],
+  termCode: ["xnxqdm", "termCode"],
+  termName: ["xnxqmc", "termName"],
+  studyMode: ["xdfsmc", "studyMode"],
+  courseCategory: ["kcdlmc", "courseCategory"],
+  courseType: ["kcflmc", "courseType"],
+  assessmentType: ["ksxzmc", "assessmentType"],
+  gradeMethod: ["cjfsmc", "gradeMethod"],
+  effective: ["isactive", "effective"],
+  scoreCode: ["cjdm", "scoreCode"],
+  scoreNote: ["cjbzmc", "scoreNote"],
+  note: ["bz", "note"],
+};
+
+function cleanGradeText(value) {
+  if (value == null) return "";
+  if (Array.isArray(value)) {
+    return value.map(cleanGradeText).filter(Boolean).join("、");
+  }
+  return String(value).replace(/\s+/g, " ").trim();
+}
+
+function gradeField(record, aliases) {
+  const lowerCaseRecord = Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [key.toLowerCase(), value]),
+  );
+  for (const alias of aliases) {
+    const value = record[alias] ?? lowerCaseRecord[alias.toLowerCase()];
+    const text = cleanGradeText(value);
+    if (text) return text;
+  }
+  return "";
+}
+
+function gradeNumber(value) {
+  const text = cleanGradeText(value)
+    .replace(/[０-９]/g, (digit) =>
+      String.fromCharCode(digit.charCodeAt(0) - 0xfee0),
+    )
+    .replace(/．/g, ".")
+    .replace(/－/g, "-")
+    .replace(/[，,\s]/g, "");
+  if (!text || text === "-" || text === "—") return null;
+  if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return null;
+  const number = Number(text);
+  return Number.isFinite(number) ? number : null;
+}
+
+function normalizedTermCode(value) {
+  const text = cleanGradeText(value);
+  return /^\d{6}$/.test(text) ? text : "";
+}
+
+function termNameFromCode(code) {
+  if (!/^\d{6}$/.test(code)) return "";
+  const year = Number(code.slice(0, 4));
+  const term = code.slice(4);
+  const labels = { "01": "第一学期", "02": "第二学期", "03": "第三学期" };
+  return `${year}-${year + 1} 学年 ${labels[term] || `第${term}学期`}`;
+}
+
+function termLabelFromCode(code, termName) {
+  const name = cleanGradeText(termName);
+  const named = name.match(/第[一二三四五六七八九十\d]+学期/);
+  if (named) return named[0];
+  if (code.endsWith("01")) return "第一学期";
+  if (code.endsWith("02")) return "第二学期";
+  if (code.endsWith("03")) return "第三学期";
+  return "学期";
+}
+
+function termSortKey(code, termName) {
+  if (/^\d{6}$/.test(code)) return Number(code);
+  const text = cleanGradeText(termName);
+  const years = text.match(/\d{4}/g) || [];
+  const year = Number(years[0]) || 0;
+  const term = /第三学期|第3学期/.test(text)
+    ? "03"
+    : /第二学期|第2学期/.test(text)
+      ? "02"
+      : /第一学期|第1学期/.test(text)
+        ? "01"
+        : "00";
+  return Number(`${year}${term}`);
+}
+
+function normalizeGrade(record) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+  const course = gradeField(record, GRADE_FIELDS.course);
+  if (!course) return null;
+
+  const termCode = normalizedTermCode(gradeField(record, GRADE_FIELDS.termCode));
+  const savedTermName = gradeField(record, GRADE_FIELDS.termName);
+  const termName = savedTermName || termNameFromCode(termCode) || "学期未标注";
+  const gpaText = gradeField(record, GRADE_FIELDS.gpa);
+  const creditText = gradeField(record, GRADE_FIELDS.credit);
+
+  return {
+    course,
+    score: gradeField(record, GRADE_FIELDS.score),
+    gpaText,
+    gpa: gradeNumber(gpaText),
+    creditText,
+    credit: gradeNumber(creditText),
+    hours: gradeField(record, GRADE_FIELDS.hours),
+    termCode,
+    termName,
+    termLabel: termLabelFromCode(termCode, termName),
+    termSortKey: termSortKey(termCode, termName),
+    studyMode: gradeField(record, GRADE_FIELDS.studyMode),
+    courseCategory: gradeField(record, GRADE_FIELDS.courseCategory),
+    courseType: gradeField(record, GRADE_FIELDS.courseType),
+    assessmentType: gradeField(record, GRADE_FIELDS.assessmentType),
+    gradeMethod: gradeField(record, GRADE_FIELDS.gradeMethod),
+    effective: gradeField(record, GRADE_FIELDS.effective),
+    scoreCode: gradeField(record, GRADE_FIELDS.scoreCode),
+    scoreNote: gradeField(record, GRADE_FIELDS.scoreNote),
+    note: gradeField(record, GRADE_FIELDS.note),
+  };
+}
+
+export function normalizeGrades(records) {
+  return (records || []).map(normalizeGrade).filter(Boolean);
+}
+
+function isGradeEffective(grade) {
+  const flag = cleanGradeText(grade?.effective).toLowerCase();
+  return flag !== "0" && flag !== "false" && flag !== "否";
+}
+
+export function gradesTowardGpa(grade) {
+  return (
+    isGradeEffective(grade) &&
+    Number.isFinite(grade?.gpa) &&
+    Number.isFinite(grade?.credit) &&
+    grade.credit > 0 &&
+    grade.gpa >= 0
+  );
+}
+
+export function calculateWeightedGpa(grades) {
+  let weightedPoints = 0;
+  let credits = 0;
+  let includedCount = 0;
+
+  for (const grade of grades || []) {
+    if (!gradesTowardGpa(grade)) continue;
+    weightedPoints += grade.gpa * grade.credit;
+    credits += grade.credit;
+    includedCount += 1;
+  }
+
+  return {
+    gpa: credits > 0 ? weightedPoints / credits : null,
+    credits,
+    includedCount,
+    excludedCount: (grades || []).length - includedCount,
+  };
+}
+
+function positiveCreditTotal(grades) {
+  return (grades || []).reduce(
+    (sum, grade) =>
+      sum +
+      (isGradeEffective(grade) && Number.isFinite(grade?.credit) && grade.credit > 0
+        ? grade.credit
+        : 0),
+    0,
+  );
+}
+
+export function groupGradesBySemester(grades) {
+  const groups = new Map();
+  for (const grade of grades || []) {
+    const key = grade.termCode || grade.termName || "未标注学期";
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        code: grade.termCode || "",
+        name: grade.termName || "学期未标注",
+        label: grade.termLabel || "学期",
+        sortKey: Number(grade.termSortKey) || 0,
+        grades: [],
+      });
+    }
+    groups.get(key).grades.push(grade);
+  }
+
+  return [...groups.values()]
+    .sort((left, right) => {
+      if (left.sortKey !== right.sortKey) return right.sortKey - left.sortKey;
+      return right.name.localeCompare(left.name, "zh-CN");
+    })
+    .map((group) => ({
+      ...group,
+      ...calculateWeightedGpa(group.grades),
+      courseCount: group.grades.length,
+      totalCredits: positiveCreditTotal(group.grades),
+    }));
+}
+
+export function summarizeGradeData(grades) {
+  const semesters = groupGradesBySemester(grades);
+  return {
+    semesters,
+    semesterCount: semesters.length,
+    courseCount: (grades || []).length,
+    cumulative: calculateWeightedGpa(grades),
+  };
+}
+
+export function parseGradeResponse(text) {
+  let payload;
+  try {
+    payload = JSON.parse(String(text || "").replace(/^\uFEFF/, "").trim());
+  } catch {
+    throw new Error("成绩接口返回了无法识别的数据格式");
+  }
+
+  const rows = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.rows)
+      ? payload.rows
+      : Array.isArray(payload?.data?.rows)
+        ? payload.data.rows
+        : Array.isArray(payload?.data)
+          ? payload.data
+          : null;
+  if (!rows) {
+    const message = cleanGradeText(payload?.message || payload?.msg);
+    throw new Error(message || "成绩接口返回了无法识别的数据格式");
+  }
+
+  const rawTotalField = payload?.total ?? payload?.data?.total;
+  const rawTotal =
+    rawTotalField === "" || rawTotalField === null || rawTotalField === undefined
+      ? Number.NaN
+      : Number(rawTotalField);
+  const total =
+    Number.isFinite(rawTotal) && rawTotal >= 0 ? rawTotal : rows.length;
+  return {
+    grades: normalizeGrades(rows),
+    total,
+  };
+}
+
+export function formatGradeGpa(value) {
+  return Number.isFinite(value) ? Number(value).toFixed(3) : "—";
+}
+
+export function formatGradeCredit(value) {
+  if (!Number.isFinite(value)) return "—";
+  const rounded = Math.round(Number(value) * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}

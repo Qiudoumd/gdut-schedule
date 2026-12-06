@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">广工课表</string>
+    <string name="widget_combo_label">课表待办</string>
+    <string name="widget_todo_label">待办清单</string>
+    <string name="widget_todo_compact_label">待办DDL</string>
+    <string name="widget_course_compact_label">今日课表</string>
+    <string name="widget_today_tomorrow_label">今明课表</string>
+    <string name="widget_three_compact_label">今明·DDL</string>
+    <string name="widget_three_large_label">全景课表</string>
+</resources>

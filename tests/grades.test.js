@@ -1,0 +1,206 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  calculateWeightedGpa,
+  formatGradeGpa,
+  groupGradesBySemester,
+  normalizeGrades,
+  parseGradeResponse,
+  summarizeGradeData,
+} from "../app/src/grades.js";
+
+const row = (overrides = {}) => ({
+  kcmc: "数字图像处理",
+  zcj: "92",
+  cjjd: "4.2",
+  xf: "3.0",
+  zxs: "48",
+  xnxqdm: "202601",
+  xnxqmc: "2026-2027 学年 第一学期",
+  xdfsmc: "必修",
+  kcdlmc: "专业教育",
+  kcflmc: "专业课",
+  ksxzmc: "考试",
+  cjfsmc: "百分制",
+  ...overrides,
+});
+
+test("parses the confirmed GDUT grade fields without changing the raw score", () => {
+  const result = parseGradeResponse(
+    JSON.stringify({
+      rows: [
+        row({
+          kcmc: "数字图像处理",
+          zcj: "优秀",
+          cjjd: "4.5",
+          isactive: "1",
+          bz: "课程备注",
+        }),
+      ],
+      total: 1,
+    }),
+  );
+
+  assert.equal(result.total, 1);
+  assert.equal(result.grades.length, 1);
+  assert.deepEqual(
+    {
+      course: result.grades[0].course,
+      score: result.grades[0].score,
+      gpa: result.grades[0].gpa,
+      credit: result.grades[0].credit,
+      termCode: result.grades[0].termCode,
+      termName: result.grades[0].termName,
+      note: result.grades[0].note,
+    },
+    {
+      course: "数字图像处理",
+      score: "优秀",
+      gpa: 4.5,
+      credit: 3,
+      termCode: "202601",
+      termName: "2026-2027 学年 第一学期",
+      note: "课程备注",
+    },
+  );
+});
+
+test("groups every semester and orders newer terms first", () => {
+  const semesters = groupGradesBySemester(
+    normalizeGrades([
+      row({ kcmc: "旧学期课程", xnxqdm: "202502", xnxqmc: "2025-2026 学年 第二学期" }),
+      row({ kcmc: "新学期课程", xnxqdm: "202601", xnxqmc: "2026-2027 学年 第一学期" }),
+      row({ kcmc: "旧学期另一门", xnxqdm: "202502", xnxqmc: "2025-2026 学年 第二学期" }),
+    ]),
+  );
+
+  assert.deepEqual(
+    semesters.map((semester) => semester.code),
+    ["202601", "202502"],
+  );
+  assert.equal(semesters[0].courseCount, 1);
+  assert.equal(semesters[1].courseCount, 2);
+  assert.equal(semesters[1].label, "第二学期");
+});
+
+test("calculates semester and cumulative GPA with credit weighting", () => {
+  const semesterGrades = normalizeGrades([
+    row({ kcmc: "A", cjjd: "4.0", xf: "3" }),
+    row({ kcmc: "B", cjjd: "3.0", xf: "2" }),
+  ]);
+  const semester = calculateWeightedGpa(semesterGrades);
+  assert.equal(semester.gpa, 3.6);
+  assert.equal(semester.credits, 5);
+  assert.equal(semester.includedCount, 2);
+
+  const summary = summarizeGradeData(
+    normalizeGrades([
+      ...semesterGrades,
+      row({
+        kcmc: "C",
+        cjjd: "2.5",
+        xf: "4",
+        xnxqdm: "202602",
+        xnxqmc: "2026-2027 学年 第二学期",
+      }),
+      row({
+        kcmc: "D",
+        cjjd: "0",
+        xf: "1",
+        xnxqdm: "202602",
+        xnxqmc: "2026-2027 学年 第二学期",
+      }),
+    ]),
+  );
+  assert.equal(summary.semesterCount, 2);
+  assert.equal(summary.semesters[0].gpa, 2);
+  assert.equal(summary.cumulative.gpa, 2.8);
+  assert.equal(summary.cumulative.credits, 10);
+  assert.equal(summary.cumulative.includedCount, 4);
+});
+
+test("keeps scores that cannot be included in GPA and never invents a point scale", () => {
+  const grades = normalizeGrades([
+    row({ kcmc: "通过制课程", zcj: "通过", cjjd: "", xf: "1.0" }),
+    row({ kcmc: "待录入绩点", zcj: "88", cjjd: "", xf: "2.0" }),
+    row({ kcmc: "学分缺失", zcj: "90", cjjd: "4.0", xf: "" }),
+  ]);
+  const result = calculateWeightedGpa(grades);
+  assert.equal(result.gpa, null);
+  assert.equal(result.includedCount, 0);
+  assert.equal(result.excludedCount, 3);
+  assert.equal(grades[0].score, "通过");
+  assert.equal(grades[0].gpa, null);
+});
+
+test("an empty rows array is a valid no-grades result", () => {
+  const result = parseGradeResponse('{"rows":[],"total":0}');
+  assert.equal(result.total, 0);
+  assert.deepEqual(result.grades, []);
+  assert.deepEqual(summarizeGradeData(result.grades).semesters, []);
+});
+
+test("accepts a data-wrapped response and derives a term name from the code", () => {
+  const result = parseGradeResponse(
+    JSON.stringify({
+      data: {
+        rows: [row({ kcmc: "操作系统", xnxqmc: "" })],
+        total: 1,
+      },
+    }),
+  );
+  assert.equal(result.grades[0].termCode, "202601");
+  assert.equal(result.grades[0].termName, "2026-2027 学年 第一学期");
+  assert.equal(result.grades[0].termLabel, "第一学期");
+});
+
+test("cached normalized grades survive a reload with their GPA metadata", () => {
+  const [first] = normalizeGrades([row()]);
+  const [cached] = normalizeGrades([first]);
+  assert.equal(cached.course, first.course);
+  assert.equal(cached.credit, 3);
+  assert.equal(cached.gpa, 4.2);
+  assert.equal(cached.termCode, "202601");
+  assert.equal(calculateWeightedGpa([cached]).gpa, 4.2);
+});
+
+test("formats GPA to three decimals and rejects malformed responses", () => {
+  assert.equal(formatGradeGpa(3.6), "3.600");
+  assert.equal(formatGradeGpa(null), "—");
+  assert.throws(
+    () => parseGradeResponse('{"success":false,"message":"登录已失效"}'),
+    /登录已失效/,
+  );
+  assert.throws(() => parseGradeResponse("<html>login</html>"), /无法识别/);
+});
+
+test("parses leading-dot and fullwidth decimals without 10x inflation or stray text digits", () => {
+  const grades = normalizeGrades([
+    row({ kcmc: "实验课", cjjd: ".8", xf: ".5" }),
+    row({ kcmc: "全角小数", cjjd: "３．５", xf: "１．５" }),
+    row({ kcmc: "文字含数字", cjjd: "补考2次", xf: "2.0" }),
+  ]);
+
+  assert.equal(grades[0].gpa, 0.8);
+  assert.equal(grades[0].credit, 0.5);
+  assert.equal(grades[1].gpa, 3.5);
+  assert.equal(grades[1].credit, 1.5);
+  assert.equal(grades[2].gpa, null);
+
+  const summary = calculateWeightedGpa(grades);
+  assert.equal(summary.credits, 2);
+  assert.equal(summary.includedCount, 2);
+  assert.equal(Number(summary.gpa.toFixed(3)), 2.825);
+});
+
+test("excludes inactive or superseded grades (isactive=0) from GPA and credit totals", () => {
+  const grades = normalizeGrades([
+    row({ kcmc: "高等数学", cjjd: "1.0", xf: "4.0", isactive: "0" }),
+    row({ kcmc: "高等数学", cjjd: "4.0", xf: "4.0", isactive: "1" }),
+  ]);
+  const summary = summarizeGradeData(grades);
+  assert.equal(summary.cumulative.includedCount, 1);
+  assert.equal(summary.cumulative.credits, 4);
+  assert.equal(summary.cumulative.gpa, 4);
+  assert.equal(summary.semesters[0].totalCredits, 4);
+});
