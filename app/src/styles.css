@@ -84,7 +84,6 @@ body.has-custom-background .app-background {
     )
     scale(var(--background-scale));
   transform-origin: center;
-  will-change: transform;
 }
 
 .app-background-blur {

@@ -2126,6 +2126,7 @@ body[data-ui-variant="google-pure"].has-custom-background :is(
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.5),
     0 10px 28px rgba(19, 38, 58, 0.1);
+  isolation: isolate;
   backdrop-filter: blur(var(--glass-blur-card));
   -webkit-backdrop-filter: blur(var(--glass-blur-card));
 }
@@ -4152,6 +4153,7 @@ html[data-theme="dark"] [data-ui-variant="google-pure"] .task-milestone-chip {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.5),
     0 10px 28px rgba(19, 38, 58, 0.1);
+  isolation: isolate;
   backdrop-filter: blur(var(--glass-blur-card));
   -webkit-backdrop-filter: blur(var(--glass-blur-card));
 }

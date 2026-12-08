@@ -1181,6 +1181,8 @@ test("v3.0.1 audit hardening: bundler collision guard, API 36 back/insets, Origi
   // Android 13-16 predictive back and Android 15-16 Edge-to-Edge IME insets.
   assert.match(main, /OnBackInvokedCallback/);
   assert.match(main, /WindowInsets\.Type\.ime\(\)/);
+  assert.match(main, /view\.setPadding\(0, 0, 0, ime\.bottom\)/);
+  assert.doesNotMatch(main, /WindowInsets\.CONSUMED/);
   assert.match(main, /clearSessionCookies/);
   assert.match(login, /OnBackInvokedCallback/);
   assert.match(login, /WindowInsets\.Type\.ime\(\)/);

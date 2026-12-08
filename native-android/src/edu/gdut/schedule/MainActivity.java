@@ -272,9 +272,6 @@ public class MainActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            settings.setOffscreenPreRaster(true);
-        }
         WebView.setWebContentsDebuggingEnabled(false);
 
         webView.addJavascriptInterface(new ScheduleBridge(), "GDUTSchedule");
@@ -2029,8 +2026,6 @@ public class MainActivity extends Activity {
         super.onResume();
         WebView view = webView;
         if (destroyed || view == null) return;
-        view.onResume();
-        view.resumeTimers();
         if (WidgetDataStore.hasCompletedTaskIds(this)) {
             view.evaluateJavascript(
                 "window.onNativeTasksUpdated && window.onNativeTasksUpdated();",
@@ -2075,7 +2070,6 @@ public class MainActivity extends Activity {
         WebView view = webView;
         if (view != null) {
             view.removeCallbacks(resumeRestoreTask);
-            view.onPause();
         }
         super.onPause();
     }
@@ -2171,17 +2165,18 @@ public class MainActivity extends Activity {
         static void apply(View root) {
             root.setOnApplyWindowInsetsListener(
                 (view, insets) -> {
-                    Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
-                    );
+                    // Keep WebView edge-to-edge full-screen so theme surfaces and
+                    // custom wallpapers extend under the status/navigation bars while
+                    // CSS env(safe-area-inset-*) handles content safe areas.
+                    // Only pad the root container when the soft keyboard (IME) is open.
                     Insets ime = insets.getInsets(WindowInsets.Type.ime());
-                    view.setPadding(
-                        bars.left,
-                        bars.top,
-                        bars.right,
-                        Math.max(bars.bottom, ime.bottom)
-                    );
-                    return WindowInsets.CONSUMED;
+                    view.setPadding(0, 0, 0, ime.bottom);
+                    if (ime.bottom <= 0) {
+                        return insets;
+                    }
+                    return new WindowInsets.Builder(insets)
+                        .setInsets(WindowInsets.Type.ime(), Insets.NONE)
+                        .build();
                 }
             );
         }

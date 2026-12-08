@@ -63,10 +63,17 @@
     }
   }
 
+  const pageRiseTimers = new WeakMap();
+
   function startPageRise(panel, direction) {
     if (!panel || motionQuery.matches) {
       if (panel && direction) panel.classList.add(direction);
       return;
+    }
+    const prevTimer = pageRiseTimers.get(panel);
+    if (prevTimer) {
+      window.clearTimeout(prevTimer);
+      pageRiseTimers.delete(panel);
     }
     const candidates = [...panel.querySelectorAll(pageCardSelector)].filter(
       (element) => !element.closest(".hidden"),
@@ -94,6 +101,12 @@
     requestAnimationFrame(() => {
       panel.classList.add(direction);
       if (topbar) topbar.classList.add("md-page-rise");
+      const clearTimer = window.setTimeout(() => {
+        panel.classList.remove("md-nav-forward", "md-nav-backward");
+        if (topbar) topbar.classList.remove("md-page-rise");
+        pageRiseTimers.delete(panel);
+      }, 560);
+      pageRiseTimers.set(panel, clearTimer);
     });
   }
 
