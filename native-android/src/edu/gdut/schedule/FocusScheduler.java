@@ -33,12 +33,14 @@ public final class FocusScheduler {
     private static final String SCHEDULE_VERSION = "schedule_version";
     private static final String REQUEST_SLOTS = "request_slots";
     private static final String LAST_RESTORE_AT = "last_restore_at";
+    private static final String DISMISSED_EVENTS = "dismissed_events";
     private static final int CURRENT_SCHEDULE_VERSION = 3;
     private static final int REQUEST_BASE = 5300;
     private static final int REQUEST_STRIDE = 3;
     private static final int MAX_EVENTS = 900;
     private static final int MAX_SCHEDULED_EVENTS = 120;
     private static final int REQUEST_REPLENISH = 31010;
+    private static final int REQUEST_WIDGET_MIDNIGHT = 31011;
     private static final long MIN_REPLENISH_DELAY_MS = 6L * 60L * 60L * 1000L;
     private static final long MAX_REPLENISH_DELAY_MS = 3L * 24L * 60L * 60L * 1000L;
     private static final long REPLENISH_MARGIN_MS = 12L * 60L * 60L * 1000L;
@@ -56,8 +58,9 @@ public final class FocusScheduler {
             savedEventCount(preferences.getString(EVENTS, "[]"))
         );
         List<JSONObject> events = parseAndFilter(rawEvents);
+        Set<Integer> usedIds = new HashSet<>();
         for (int index = 0; index < events.size(); index += 1) {
-            assignNotificationId(events.get(index), index);
+            assignNotificationId(events.get(index), index, usedIds);
         }
         SharedPreferences.Editor editor = preferences.edit();
         JSONArray saved = new JSONArray();
@@ -73,6 +76,7 @@ public final class FocusScheduler {
             .putString(NOTIFICATION_IDS, notificationIds.toString())
             .apply();
         scheduleAll(context, events, previousSlots);
+        scheduleNextMidnightWidgetRefresh(context);
     }
 
     static synchronized void restore(Context context) {
@@ -82,8 +86,9 @@ public final class FocusScheduler {
             savedEventCount(preferences.getString(EVENTS, "[]"))
         );
         List<JSONObject> events = parseAndFilter(preferences.getString(EVENTS, "[]"));
+        Set<Integer> usedIds = new HashSet<>();
         for (int index = 0; index < events.size(); index += 1) {
-            assignNotificationId(events.get(index), index);
+            assignNotificationId(events.get(index), index, usedIds);
         }
         SharedPreferences.Editor editor = preferences.edit();
         JSONArray saved = new JSONArray();
@@ -99,6 +104,7 @@ public final class FocusScheduler {
             .putString(NOTIFICATION_IDS, notificationIds.toString())
             .apply();
         scheduleAll(context, events, previousSlots);
+        scheduleNextMidnightWidgetRefresh(context);
     }
 
     static synchronized void restoreIfDue(Context context, long minimumIntervalMs) {
@@ -106,8 +112,54 @@ public final class FocusScheduler {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         long now = System.currentTimeMillis();
         long lastRestoreAt = preferences.getLong(LAST_RESTORE_AT, 0);
-        if (lastRestoreAt > 0 && now - lastRestoreAt < minimumIntervalMs) return;
+        if (lastRestoreAt > 0 && now >= lastRestoreAt && now - lastRestoreAt < minimumIntervalMs) {
+            return;
+        }
         restore(context);
+    }
+
+    static synchronized void markEventDismissed(Context context, String eventId, long expireAt) {
+        if (context == null || eventId == null || eventId.isEmpty()) return;
+        SharedPreferences preferences =
+            context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        long keepUntil = expireAt > now ? expireAt : now + 24L * 60L * 60L * 1000L;
+        JSONObject dismissed = loadDismissedMap(preferences, now);
+        try {
+            dismissed.put(eventId, keepUntil);
+            preferences.edit().putString(DISMISSED_EVENTS, dismissed.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    static synchronized boolean isEventDismissed(Context context, String eventId) {
+        if (context == null || eventId == null || eventId.isEmpty()) return false;
+        SharedPreferences preferences =
+            context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        JSONObject dismissed = loadDismissedMap(preferences, now);
+        return dismissed.optLong(eventId, 0L) > now;
+    }
+
+    private static JSONObject loadDismissedMap(SharedPreferences preferences, long now) {
+        JSONObject cleaned = new JSONObject();
+        try {
+            JSONObject stored = new JSONObject(preferences.getString(DISMISSED_EVENTS, "{}"));
+            java.util.Iterator<String> keys = stored.keys();
+            boolean changed = false;
+            while (keys.hasNext()) {
+                String key = keys.next();
+                long until = stored.optLong(key, 0L);
+                if (until > now) {
+                    cleaned.put(key, until);
+                } else {
+                    changed = true;
+                }
+            }
+            if (changed) {
+                preferences.edit().putString(DISMISSED_EVENTS, cleaned.toString()).apply();
+            }
+        } catch (Exception ignored) {}
+        return cleaned;
     }
 
     static String status(Context context, String requestId) {
@@ -202,6 +254,7 @@ public final class FocusScheduler {
                 .put("ready", ready)
                 .put("supported", islandCapable)
                 .put("vendorMode", vendorMode)
+                .put("brandFamily", FocusNotificationDispatcher.brandFamily())
                 .put("conclusion", conclusion)
                 .put(
                     "conclusionLabel",
@@ -347,27 +400,101 @@ public final class FocusScheduler {
         }
     }
 
-    static boolean openBackgroundSettings(Context context) {
-        Intent autostart = new Intent();
-        autostart.setComponent(
-            new ComponentName(
-                "com.miui.securitycenter",
-                "com.miui.permcenter.autostart.AutoStartManagementActivity"
-            )
-        );
-        autostart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            context.startActivity(autostart);
-            return true;
-        } catch (Exception ignored) {}
+    static boolean openPromotedNotificationSettings(Context context) {
+        if (Build.VERSION.SDK_INT >= 36) {
+            Intent promoted = new Intent("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS");
+            promoted.putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName());
+            promoted.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (tryStartActivity(context, promoted)) return true;
 
-        Intent vendorAction = new Intent("miui.intent.action.OP_AUTO_START");
-        vendorAction.addCategory(Intent.CATEGORY_DEFAULT);
-        vendorAction.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            context.startActivity(vendorAction);
-            return true;
-        } catch (Exception ignored) {}
+            Intent promotedWithUri = new Intent("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS");
+            promotedWithUri.setData(Uri.parse("package:" + context.getPackageName()));
+            promotedWithUri.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (tryStartActivity(context, promotedWithUri)) return true;
+        }
+        return openSettings(context);
+    }
+
+    static boolean openBackgroundSettings(Context context) {
+        if (FocusNotificationDispatcher.isXiaomi()) {
+            if (tryStartComponent(
+                    context,
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                )) {
+                return true;
+            }
+            Intent vendorAction = new Intent("miui.intent.action.OP_AUTO_START");
+            vendorAction.addCategory(Intent.CATEGORY_DEFAULT);
+            vendorAction.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (tryStartActivity(context, vendorAction)) return true;
+        } else if (FocusNotificationDispatcher.isOppoFamily()) {
+            String[][] oppoTargets = {
+                {
+                    "com.coloros.safecenter",
+                    "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+                },
+                {
+                    "com.coloros.safecenter",
+                    "com.coloros.safecenter.startupapp.StartupAppListActivity",
+                },
+                {
+                    "com.oplus.battery",
+                    "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity",
+                },
+                {
+                    "com.oppo.safe",
+                    "com.oppo.safe.permission.startup.StartupAppListActivity",
+                },
+            };
+            for (String[] target : oppoTargets) {
+                if (tryStartComponent(context, target[0], target[1])) return true;
+            }
+        } else if (FocusNotificationDispatcher.isVivo()) {
+            String[][] vivoTargets = {
+                {
+                    "com.vivo.permissionmanager",
+                    "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+                },
+                {
+                    "com.iqoo.secure",
+                    "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+                },
+                {
+                    "com.iqoo.secure",
+                    "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+                },
+            };
+            for (String[] target : vivoTargets) {
+                if (tryStartComponent(context, target[0], target[1])) return true;
+            }
+        } else if (FocusNotificationDispatcher.isHonor() || FocusNotificationDispatcher.isHuawei()) {
+            String[][] huaweiTargets = {
+                {
+                    "com.hihonor.systemmanager",
+                    "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+                },
+                {
+                    "com.huawei.systemmanager",
+                    "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+                },
+                {
+                    "com.huawei.systemmanager",
+                    "com.huawei.systemmanager.optimize.process.ProtectActivity",
+                },
+            };
+            for (String[] target : huaweiTargets) {
+                if (tryStartComponent(context, target[0], target[1])) return true;
+            }
+        } else {
+            if (tryStartComponent(
+                    context,
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                )) {
+                return true;
+            }
+        }
 
         return openApplicationDetails(context);
     }
@@ -377,22 +504,45 @@ public final class FocusScheduler {
             Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
             intent.setData(Uri.parse("package:" + context.getPackageName()));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            try {
-                context.startActivity(intent);
-                return true;
-            } catch (Exception ignored) {}
+            if (tryStartActivity(context, intent)) return true;
         }
         return openApplicationDetails(context);
     }
 
     static boolean openBatterySettings(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PowerManager power =
+                (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            boolean unrestricted =
+                power != null
+                    && power.isIgnoringBatteryOptimizations(context.getPackageName());
+            if (!unrestricted) {
+                Intent direct = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                direct.setData(Uri.parse("package:" + context.getPackageName()));
+                direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (tryStartActivity(context, direct)) return true;
+            }
+        }
         Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (tryStartActivity(context, intent)) return true;
+        return openApplicationDetails(context);
+    }
+
+    private static boolean tryStartComponent(Context context, String pkg, String cls) {
+        Intent intent = new Intent();
+        intent.setComponent(new ComponentName(pkg, cls));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return tryStartActivity(context, intent);
+    }
+
+    private static boolean tryStartActivity(Context context, Intent intent) {
         try {
             context.startActivity(intent);
             return true;
-        } catch (Exception ignored) {}
-        return openApplicationDetails(context);
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static boolean openApplicationDetails(Context context) {
@@ -706,21 +856,30 @@ public final class FocusScheduler {
         return parseAndFilter(preferences.getString(EVENTS, "[]"));
     }
 
-    private static void assignNotificationId(JSONObject event, int index) {
+    private static void assignNotificationId(
+        JSONObject event,
+        int index,
+        Set<Integer> usedIds
+    ) {
         try {
             int existing = event.optInt("notificationId", 0);
-            if (existing > 0) return;
+            if (existing > 0 && usedIds.add(existing)) return;
             String kind = event.optString("kind", "course");
             String stableKey = event.optString("id", "");
             if (stableKey.isEmpty()) {
                 stableKey = kind + ":" + event.optLong("startAt", index) + ":" + event.optLong("notifyAt", 0);
             }
-            int bucket = (stableKey.hashCode() & 0x7fffffff) % 4000;
-            if ("course".equals(kind)) {
-                event.put("notificationId", 8400 + bucket);
-            } else {
-                event.put("notificationId", 4400 + bucket);
+            int range = 20000;
+            int base = "course".equals(kind) ? 25000 : 4400;
+            int bucket = (stableKey.hashCode() & 0x7fffffff) % range;
+            int candidate = base + bucket;
+            int probes = 0;
+            while (!usedIds.add(candidate) && probes < range) {
+                bucket = (bucket + 1) % range;
+                candidate = base + bucket;
+                probes += 1;
             }
+            event.put("notificationId", candidate);
         } catch (Exception ignored) {}
     }
 
@@ -769,16 +928,22 @@ public final class FocusScheduler {
         if (alarms == null) return;
         cancelAll(context, alarms, previousSlots);
         long now = System.currentTimeMillis();
+        JSONObject dismissed = loadDismissedMap(
+            context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE),
+            now
+        );
         int scheduledCount = 0;
         long lastScheduledNotifyAt = 0;
         long firstOverflowNotifyAt = Long.MAX_VALUE;
         for (JSONObject event : events) {
             String kind = event.optString("kind", "course");
+            String eventId = event.optString("id", "");
             long startAt = event.optLong("startAt", 0);
             long endAt = event.optLong("endAt", 0);
             long notifyAt = event.optLong("notifyAt", startAt - LEAD_MS);
             long expireAt = event.optLong("expireAt", endAt);
             if (expireAt <= now) continue;
+            if (!eventId.isEmpty() && dismissed.optLong(eventId, 0L) > now) continue;
             if (scheduledCount >= MAX_SCHEDULED_EVENTS) {
                 firstOverflowNotifyAt = Math.min(firstOverflowNotifyAt, notifyAt);
                 continue;
@@ -881,6 +1046,23 @@ public final class FocusScheduler {
             alarms.cancel(existing);
             existing.cancel();
         }
+    }
+
+    static void scheduleNextMidnightWidgetRefresh(Context context) {
+        if (context == null) return;
+        AlarmManager alarms =
+            (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (alarms == null) return;
+        java.util.Calendar next = java.util.Calendar.getInstance();
+        next.add(java.util.Calendar.DAY_OF_MONTH, 1);
+        next.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        next.set(java.util.Calendar.MINUTE, 0);
+        next.set(java.util.Calendar.SECOND, 5);
+        next.set(java.util.Calendar.MILLISECOND, 0);
+        Intent intent = new Intent(context, CourseReminderReceiver.class);
+        intent.setAction(CourseReminderReceiver.ACTION_WIDGET_MIDNIGHT_REFRESH);
+        PendingIntent pending = pendingBroadcast(context, intent, REQUEST_WIDGET_MIDNIGHT);
+        setExact(alarms, next.getTimeInMillis(), pending);
     }
 
     private static PendingIntent replenishIntent(Context context) {

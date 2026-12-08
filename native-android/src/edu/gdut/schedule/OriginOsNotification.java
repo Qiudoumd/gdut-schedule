@@ -28,12 +28,12 @@ final class OriginOsNotification {
     private static final int TEMPLATE_BASE_INFO = 1;
     private static final int ISLAND_LEFT_TEMPLATE = 1;
     private static final int ISLAND_RIGHT_TEXT_ICON = 4;
-    private static final int ACCENT = 0xFF0B57D0;
     private static final int CHIP_MAX_CHARS = 18;
 
     private OriginOsNotification() {}
 
     static boolean showCourse(Context context, JSONObject event, int notificationId) {
+        long now = System.currentTimeMillis();
         String course = event.optString(
             "course",
             event.optString("content", "课程提醒")
@@ -42,14 +42,18 @@ final class OriginOsNotification {
             event.optString("room", ""),
             event.optString("timeLabel", "")
         );
+        String countdown = countdownLabel(event.optLong("startAt", 0), now);
+        String detail = joinNonEmpty(event.optString("content", right), countdown);
         return post(
             context,
             notificationId,
             event.optString("title", "即将上课"),
-            event.optString("content", right),
+            detail,
             course,
             right,
-            "course"
+            "course",
+            event.optBoolean("silent", false),
+            event
         );
     }
 
@@ -73,7 +77,9 @@ final class OriginOsNotification {
             event.optString("content", right),
             left,
             right,
-            event.optString("kind", "notice")
+            event.optString("kind", "notice"),
+            event.optBoolean("silent", false),
+            event
         );
     }
 
@@ -94,7 +100,7 @@ final class OriginOsNotification {
         } catch (Exception ignored) {}
         if (active) {
             try {
-                Notification.Builder builder = CourseReminderReceiver.baseBuilder(context)
+                Notification.Builder builder = CourseReminderReceiver.baseBuilder(context, true)
                     .setSmallIcon(R.drawable.ic_notification)
                     .addExtras(buildEndExtras());
                 manager.notify(notificationId, builder.build());
@@ -112,7 +118,9 @@ final class OriginOsNotification {
         String content,
         String leftText,
         String rightText,
-        String kind
+        String kind,
+        boolean silent,
+        JSONObject event
     ) {
         try {
             CourseReminderReceiver.ensureChannel(context);
@@ -123,13 +131,9 @@ final class OriginOsNotification {
             if (manager == null || !manager.areNotificationsEnabled()) return false;
             registerScene(manager, context.getPackageName());
 
-            int iconRes = "exam-day".equals(kind) || "exam-soon".equals(kind)
-                ? R.drawable.ic_island_exam
-                : "course-day".equals(kind)
-                    ? R.drawable.ic_island_tomorrow
-                    : R.drawable.ic_island_course;
+            int iconRes = CourseFocusNotification.iconResForKind(kind);
             Icon icon = Icon.createWithResource(context, iconRes);
-            Notification.Builder builder = CourseReminderReceiver.baseBuilder(context)
+            Notification.Builder builder = CourseReminderReceiver.baseBuilder(context, silent)
                 .setSmallIcon(CourseFocusNotification.smallIconResForKind(kind))
                 .setContentTitle(title)
                 .setContentText(content)
@@ -146,6 +150,7 @@ final class OriginOsNotification {
                         icon
                     )
                 );
+            CourseReminderReceiver.attachTaskActions(builder, context, event, notificationId);
             manager.notify(notificationId, builder.build());
             return true;
         } catch (Exception ignored) {
@@ -268,6 +273,13 @@ final class OriginOsNotification {
         String text = value == null ? "" : value.trim();
         if (text.length() <= maxChars) return text;
         return text.substring(0, maxChars - 1) + "…";
+    }
+
+    private static String countdownLabel(long startAt, long now) {
+        if (startAt <= 0) return "";
+        if (now >= startAt) return "上课中";
+        long minutes = Math.max(1L, (startAt - now + 59_999L) / 60_000L);
+        return "还有 " + minutes + " 分钟";
     }
 
     private static String joinNonEmpty(String... values) {

@@ -457,7 +457,7 @@ public final class CourseFocusNotification {
         return COLOR_COURSE_TITLE;
     }
 
-    private static int iconResForKind(String kind) {
+    static int iconResForKind(String kind) {
         if (isExamKind(kind) || (kind != null && kind.startsWith("task-"))) {
             return R.drawable.ic_island_exam;
         }

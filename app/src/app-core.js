@@ -23,7 +23,19 @@ export const EXAM_STORAGE_VERSION = 2;
 export const AUTO_REFRESH_MS = 12 * 60 * 60 * 1000;
 export const EXAM_AUTO_REFRESH_MS = 6 * 60 * 60 * 1000;
 export const GRADE_AUTO_REFRESH_MS = 6 * 60 * 60 * 1000;
-export const SEMESTER_START_MONDAY = new Date(2026, 7, 31);
+export function fallbackSemesterStartMonday(semester = SEMESTER) {
+  const match = String(semester || "").match(/^(\d{4})(\d{2})$/);
+  const base = match
+    ? match[2] === "02"
+      ? new Date(Number(match[1]) + 1, 2, 1)
+      : new Date(Number(match[1]), 8, 1)
+    : new Date(2026, 7, 31);
+  const weekday = base.getDay() || 7;
+  base.setDate(base.getDate() - weekday + 1);
+  return base;
+}
+
+export const SEMESTER_START_MONDAY = fallbackSemesterStartMonday(SEMESTER);
 export const PICKER_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 export const DEFAULT_REMINDER_SETTINGS = Object.freeze({
   leadMinutes: 30,
@@ -52,6 +64,7 @@ export const VIEW_NAV_ORDER = {
 };
 
 export const state = {
+  semester: SEMESTER,
   schoolCourses: [],
   customCourseRules: [],
   hiddenSchoolCourses: [],
@@ -64,6 +77,13 @@ export const state = {
   hasSynced: false,
   error: "",
   focusStatus: null,
+  focusTestScene: "course",
+  permissionGuide: {
+    autostartConfirmed: false,
+    islandConfirmed: false,
+    firstSyncPrompted: false,
+  },
+  pendingPermissionReturn: false,
   currentWeekCourses: [],
   availableWeeks: [],
   autoRefreshPending: false,
@@ -86,6 +106,7 @@ export const state = {
   examStateLoaded: false,
   editingExamId: null,
   tasks: [],
+  tasksLoaded: false,
   scheduleSubTab: "exams",
   editingTaskId: null,
   grades: [],
@@ -184,7 +205,18 @@ export const elements = {
   themeControl: $("#theme-control"),
   themeStatus: $("#theme-status"),
   themeDescription: $("#theme-description"),
+  minePermissionBanner: $("#mine-permission-banner"),
+  minePermissionBannerTitle: $("#mine-permission-banner-title"),
+  minePermissionBannerSub: $("#mine-permission-banner-sub"),
+  minePermissionBannerAction: $("#mine-permission-banner-action"),
   focusSupport: $("#focus-support"),
+  focusBgProgress: $("#focus-bg-progress"),
+  focusBgChecklist: $("#focus-bg-checklist"),
+  focusIslandGroupTitle: $("#focus-island-group-title"),
+  focusIslandProgress: $("#focus-island-progress"),
+  focusIslandChecklist: $("#focus-island-checklist"),
+  focusTestExpect: $("#focus-test-expect"),
+  focusSceneControl: $("#focus-scene-control"),
   focusAppVersion: $("#focus-app-version"),
   focusDevice: $("#focus-device"),
   focusProtocol: $("#focus-protocol"),
@@ -198,7 +230,6 @@ export const elements = {
   focusTestState: $("#focus-test-state"),
   focusNext: $("#focus-next"),
   focusTest: $("#focus-test"),
-  focusTestDelay: $("#focus-test-delay"),
   focusExamTest: $("#focus-exam-test"),
   focusCourseDayTest: $("#focus-course-day-test"),
   focusCancel: $("#focus-cancel"),
@@ -208,6 +239,13 @@ export const elements = {
   focusBatterySettings: $("#focus-battery-settings"),
   focusNotice: $("#focus-notice"),
   focusReminderSummary: $("#focus-reminder-summary"),
+  permissionGuideDialog: $("#permission-guide-dialog"),
+  permissionGuideTitle: $("#permission-guide-title"),
+  permissionGuideSubtitle: $("#permission-guide-subtitle"),
+  permissionGuideNote: $("#permission-guide-note"),
+  permissionGuideList: $("#permission-guide-list"),
+  permissionGuideLater: $("#permission-guide-later"),
+  permissionGuideDone: $("#permission-guide-done"),
   appBackgroundMedia: $("#app-background-media"),
   appBackgroundBlur: $("#app-background-blur"),
   backgroundPreview: $("#background-preview"),
@@ -248,10 +286,6 @@ export const elements = {
   widgetPreviewScaleValue: $("#widget-preview-scale-value"),
   widgetPreviewOpacity: $("#widget-preview-opacity"),
   widgetPreviewOpacityValue: $("#widget-preview-opacity-value"),
-  widgetPreviewScrimRange: $("#widget-preview-scrim-range"),
-  widgetPreviewScrimValue: $("#widget-preview-scrim-value"),
-  widgetScrimAlpha: $("#widget-scrim-alpha"),
-  widgetScrimAlphaValue: $("#widget-scrim-alpha-value"),
   widgetBgStatus: $("#widget-bg-status"),
   backgroundScaleControl: $("#background-scale-control"),
   backgroundScale: $("#background-scale"),
@@ -356,7 +390,7 @@ let pendingConfirmation = null;
 
 export function showError(message, _title = "暂时无法读取") {
   state.error = String(message || "暂时无法读取");
-  renderAccount();
+  appActions.renderAccount?.();
 }
 
 export function clearError() {
@@ -376,7 +410,7 @@ export function showLoading(message = "正在读取课表…") {
   updateSyncButton();
   elements.syncStatus.classList.add("syncing");
   state.error = "";
-  renderAccount();
+  appActions.renderAccount?.();
   if (state.view === "exams") elements.examState.textContent = message;
   else if (state.view === "grades") elements.gradeState.textContent = message;
   else elements.mineError.textContent = message;
@@ -716,15 +750,25 @@ export function formatDate(date) {
   return `${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
+function parseLocalDateInput(value) {
+  if (typeof value === "string") {
+    const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (match) {
+      return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    }
+  }
+  return new Date(value);
+}
+
 export function mondayForWeek(week) {
   if (!state.anchor) return null;
-  const monday = new Date(state.anchor.monday);
+  const monday = parseLocalDateInput(state.anchor.monday);
   monday.setDate(monday.getDate() + (week - state.anchor.week) * 7);
   return monday;
 }
 
 export function mondayForDate(value) {
-  const date = new Date(value);
+  const date = parseLocalDateInput(value);
   const weekday = date.getDay() || 7;
   return new Date(
     date.getFullYear(),

@@ -4661,3 +4661,553 @@ html[data-theme="dark"] [data-ui-variant="google-pure"] .sync-update-badge {
   background: #0842a0;
   color: #d3e3fd;
 }
+
+/* Permission Guide Banner, Checklist, Scheme B Test Panel & First-Sync Sheet */
+[data-ui-variant="google-pure"] .permission-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  border: 1px solid rgba(176, 96, 0, 0.28);
+  background: #fef7e0;
+  color: #7c4300;
+}
+
+[data-ui-variant="google-pure"] .permission-banner.is-error {
+  border-color: rgba(197, 34, 31, 0.3);
+  background: #fce8e6;
+  color: #9c1a17;
+}
+
+[data-ui-variant="google-pure"] .permission-banner-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-ui-variant="google-pure"] .permission-banner-copy strong {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.38;
+}
+
+[data-ui-variant="google-pure"] .permission-banner-copy span {
+  font-size: 11.5px;
+  line-height: 1.42;
+  opacity: 0.9;
+}
+
+[data-ui-variant="google-pure"] .permission-banner-btn {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 6px 13px;
+  border: 0;
+  border-radius: 999px;
+  background: #1f1f1f;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+[data-ui-variant="google-pure"] .focus-state-pill.is-warn {
+  border-color: rgba(176, 96, 0, 0.25);
+  background: #fef7e0;
+  color: #b06000;
+}
+
+[data-ui-variant="google-pure"] .focus-state-pill.is-error {
+  border-color: rgba(197, 34, 31, 0.26);
+  background: #fce8e6;
+  color: #c5221f;
+}
+
+[data-ui-variant="google-pure"] .perm-principle-note {
+  margin: 10px 0 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border-left: 3px solid #0b57d0;
+  background: #f0f4f9;
+  color: #444746;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+[data-ui-variant="google-pure"] .perm-principle-note strong {
+  display: inline;
+  margin-right: 4px;
+  color: #1f1f1f;
+  font-weight: 600;
+}
+
+[data-ui-variant="google-pure"] .perm-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 2px 8px;
+}
+
+[data-ui-variant="google-pure"] .perm-group-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #1f1f1f;
+}
+
+[data-ui-variant="google-pure"] .perm-group-progress {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #5f6368;
+}
+
+[data-ui-variant="google-pure"] .perm-checklist {
+  display: grid;
+  gap: 8px;
+}
+
+[data-ui-variant="google-pure"] .perm-item {
+  display: grid;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 16px;
+  border: 1px solid transparent;
+  background: #f0f4f9;
+}
+
+[data-ui-variant="google-pure"] .perm-item.is-pending {
+  border-color: rgba(176, 96, 0, 0.34);
+}
+
+[data-ui-variant="google-pure"] .perm-item.is-critical {
+  border-color: rgba(197, 34, 31, 0.38);
+}
+
+[data-ui-variant="google-pure"] .perm-item-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+[data-ui-variant="google-pure"] .perm-item-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+[data-ui-variant="google-pure"] .perm-state-dot {
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+[data-ui-variant="google-pure"] .perm-state-dot.is-ok {
+  background: #e6f4ea;
+  color: #137333;
+}
+
+[data-ui-variant="google-pure"] .perm-state-dot.is-warn {
+  background: #fef7e0;
+  color: #b06000;
+}
+
+[data-ui-variant="google-pure"] .perm-state-dot.is-err {
+  background: #fce8e6;
+  color: #c5221f;
+}
+
+[data-ui-variant="google-pure"] .perm-state-dot.is-info {
+  background: #d3e3fd;
+  color: #041e49;
+}
+
+[data-ui-variant="google-pure"] .perm-item-copy {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+[data-ui-variant="google-pure"] .perm-item-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+[data-ui-variant="google-pure"] .perm-item-title-row strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f1f1f;
+  line-height: 1.35;
+}
+
+[data-ui-variant="google-pure"] .perm-item-copy p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #5f6368;
+}
+
+[data-ui-variant="google-pure"] .perm-mini-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+[data-ui-variant="google-pure"] .perm-mini-tag.is-must {
+  background: #fce8e6;
+  color: #c5221f;
+}
+
+[data-ui-variant="google-pure"] .perm-mini-tag.is-warn {
+  background: #fef7e0;
+  color: #b06000;
+}
+
+[data-ui-variant="google-pure"] .perm-mini-tag.is-neutral {
+  background: #e9eef6;
+  color: #5f6368;
+}
+
+[data-ui-variant="google-pure"] .perm-action-btn {
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #d3e3fd;
+  color: #041e49;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+[data-ui-variant="google-pure"] .perm-action-btn.is-done {
+  border: 1px solid #dadce0;
+  background: #ffffff;
+  color: #444746;
+  font-weight: 500;
+}
+
+[data-ui-variant="google-pure"] .perm-path-box {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #dadce0;
+  background: #ffffff;
+  color: #444746;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+[data-ui-variant="google-pure"] .perm-confirm-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+[data-ui-variant="google-pure"] .perm-confirm-btn {
+  width: auto;
+  min-height: 28px;
+  margin: 0;
+  padding: 2px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0b57d0;
+}
+
+[data-ui-variant="google-pure"] .perm-confirm-btn.is-muted {
+  color: #5f6368;
+  font-weight: 500;
+}
+
+[data-ui-variant="google-pure"] .focus-test-panel {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 12px;
+  padding: 13px;
+  border-radius: 18px;
+  border: 1px solid #dadce0;
+  background: #f0f4f9;
+}
+
+[data-ui-variant="google-pure"] .focus-test-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+[data-ui-variant="google-pure"] .focus-test-head strong {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1f1f1f;
+}
+
+[data-ui-variant="google-pure"] .perm-expect-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #dadce0;
+  background: #ffffff;
+  color: #5f6368;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+[data-ui-variant="google-pure"] .focus-test-copy {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: #5f6368;
+}
+
+[data-ui-variant="google-pure"] .focus-scene-segmented {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+}
+
+[data-ui-variant="google-pure"] .focus-test-panel .focus-actions-primary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin: 0;
+}
+
+[data-ui-variant="google-pure"] .focus-test-panel .focus-actions-primary .primary-button {
+  min-height: 42px;
+  margin: 0;
+}
+
+[data-ui-variant="google-pure"] .focus-test-panel .focus-actions-primary .secondary-button {
+  width: auto;
+  min-width: 78px;
+  min-height: 42px;
+  margin: 0;
+  padding: 8px 16px;
+}
+
+[data-ui-variant="google-pure"] .permission-guide-dialog {
+  max-height: 86vh;
+  overflow-y: auto;
+}
+
+[data-ui-variant="google-pure"] .permission-guide-subtitle {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #5f6368;
+}
+
+[data-ui-variant="google-pure"] .permission-guide-list {
+  margin-top: 4px;
+}
+
+[data-ui-variant="google-pure"] .permission-guide-actions {
+  margin-top: 14px;
+}
+
+[data-ui-variant="google-pure"] .perm-all-done {
+  padding: 18px 14px;
+  border-radius: 16px;
+  background: #e6f4ea;
+  color: #137333;
+  text-align: center;
+}
+
+[data-ui-variant="google-pure"] .perm-all-done strong {
+  display: block;
+  font-size: 14px;
+  margin-bottom: 4px;
+}
+
+[data-ui-variant="google-pure"] .perm-all-done p {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.9;
+}
+
+/* Dark theme overrides for Permission Guide */
+html[data-theme="dark"] [data-ui-variant="google-pure"] .permission-banner {
+  border-color: rgba(253, 214, 99, 0.3);
+  background: rgba(251, 188, 4, 0.16);
+  color: #fdd663;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .permission-banner.is-error {
+  border-color: rgba(242, 139, 130, 0.34);
+  background: rgba(234, 67, 53, 0.2);
+  color: #f28b82;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .permission-banner-btn {
+  background: #e8eaed;
+  color: #1b1b1b;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .focus-state-pill.is-warn {
+  border-color: rgba(253, 214, 99, 0.28);
+  background: rgba(251, 188, 4, 0.16);
+  color: #fdd663;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .focus-state-pill.is-error {
+  border-color: rgba(242, 139, 130, 0.3);
+  background: rgba(234, 67, 53, 0.2);
+  color: #f28b82;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-principle-note {
+  border-left-color: #a8c7fa;
+  background: #24272c;
+  color: #c4c7c5;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-principle-note strong,
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-group-title,
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-item-title-row strong,
+html[data-theme="dark"] [data-ui-variant="google-pure"] .focus-test-head strong {
+  color: #e8eaed;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-group-progress,
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-item-copy p,
+html[data-theme="dark"] [data-ui-variant="google-pure"] .focus-test-copy,
+html[data-theme="dark"] [data-ui-variant="google-pure"] .permission-guide-subtitle {
+  color: #9aa0a6;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-item,
+html[data-theme="dark"] [data-ui-variant="google-pure"] .focus-test-panel {
+  background: #24272c;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .focus-test-panel {
+  border-color: #3c4043;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-item.is-pending {
+  border-color: rgba(253, 214, 99, 0.34);
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-item.is-critical {
+  border-color: rgba(242, 139, 130, 0.38);
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-state-dot.is-ok {
+  background: rgba(52, 168, 83, 0.22);
+  color: #81c995;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-state-dot.is-warn {
+  background: rgba(251, 188, 4, 0.18);
+  color: #fdd663;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-state-dot.is-err {
+  background: rgba(234, 67, 53, 0.22);
+  color: #f28b82;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-state-dot.is-info {
+  background: #0842a0;
+  color: #d3e3fd;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-mini-tag.is-must {
+  background: rgba(234, 67, 53, 0.22);
+  color: #f28b82;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-mini-tag.is-warn {
+  background: rgba(251, 188, 4, 0.18);
+  color: #fdd663;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-mini-tag.is-neutral {
+  background: #30343a;
+  color: #c4c7c5;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-action-btn {
+  background: #0842a0;
+  color: #d3e3fd;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-action-btn.is-done {
+  border-color: #3c4043;
+  background: #1b1b1b;
+  color: #c4c7c5;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-path-box,
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-expect-badge {
+  border-color: #3c4043;
+  background: #1b1b1b;
+  color: #c4c7c5;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-confirm-btn {
+  color: #a8c7fa;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-confirm-btn.is-muted {
+  color: #9aa0a6;
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"] .perm-all-done {
+  background: rgba(52, 168, 83, 0.18);
+  color: #81c995;
+}
+
+/* Custom background / low opacity harmony */
+[data-ui-variant="google-pure"].has-custom-background .perm-item,
+[data-ui-variant="google-pure"].has-custom-background .perm-principle-note,
+[data-ui-variant="google-pure"].has-custom-background .focus-test-panel {
+  background: rgba(248, 250, 253, var(--glass-control-alpha));
+}
+
+html[data-theme="dark"] [data-ui-variant="google-pure"].has-custom-background .perm-item,
+html[data-theme="dark"] [data-ui-variant="google-pure"].has-custom-background .perm-principle-note,
+html[data-theme="dark"] [data-ui-variant="google-pure"].has-custom-background .focus-test-panel {
+  background: rgba(34, 37, 43, var(--glass-control-alpha));
+}
+
+:is(body.is-fully-transparent-ui, body.is-low-opacity-ui)[data-ui-variant="google-pure"] .perm-item,
+:is(body.is-fully-transparent-ui, body.is-low-opacity-ui)[data-ui-variant="google-pure"] .perm-principle-note,
+:is(body.is-fully-transparent-ui, body.is-low-opacity-ui)[data-ui-variant="google-pure"] .focus-test-panel {
+  background: rgba(16, 20, 28, 0.56) !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  color: #e8eaed !important;
+}
+
+:is(body.is-fully-transparent-ui, body.is-low-opacity-ui)[data-ui-variant="google-pure"] .perm-item-title-row strong,
+:is(body.is-fully-transparent-ui, body.is-low-opacity-ui)[data-ui-variant="google-pure"] .perm-group-title,
+:is(body.is-fully-transparent-ui, body.is-low-opacity-ui)[data-ui-variant="google-pure"] .focus-test-head strong {
+  color: #ffffff !important;
+}
+
+:is(body.is-fully-transparent-ui, body.is-low-opacity-ui)[data-ui-variant="google-pure"] .perm-item-copy p,
+:is(body.is-fully-transparent-ui, body.is-low-opacity-ui)[data-ui-variant="google-pure"] .focus-test-copy,
+:is(body.is-fully-transparent-ui, body.is-low-opacity-ui)[data-ui-variant="google-pure"] .perm-path-box {
+  color: rgba(255, 255, 255, 0.86) !important;
+}
+
+:is(body.is-fully-transparent-ui, body.is-low-opacity-ui)[data-ui-variant="google-pure"] .perm-path-box {
+  background: rgba(16, 20, 28, 0.48) !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+}

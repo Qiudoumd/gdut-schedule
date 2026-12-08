@@ -1,4 +1,9 @@
-import { PERIOD_TIMES, coursesForWeek, escapeHtml } from "./schedule.js";
+import {
+  PERIOD_TIMES,
+  academicWeekForDate,
+  coursesForWeek,
+  escapeHtml,
+} from "./schedule.js";
 import { EXAM_REMINDER_AFTER_START_MINUTES } from "./exams.js";
 import {
   BACKGROUND_STORAGE_KEY,
@@ -314,7 +319,8 @@ export function syncBackgroundPreviewRatio() {
 
 export function renderBackgroundPreview() {
   if (!elements.backgroundPreviewTimetable) return;
-  const week = Number(state.selectedWeek) || 9;
+  const currentWeek = academicWeekForDate(new Date(), state.anchor) ?? state.anchor?.week;
+  const week = Number(state.selectedWeek) || currentWeek || 1;
   const weekCourses = state.currentWeekCourses || [];
   const days = appActions.weekDayMetadata(week);
   const monday = mondayForWeek(week);
@@ -325,7 +331,7 @@ export function renderBackgroundPreview() {
   elements.backgroundPreviewWeek.textContent = `第 ${week} 周`;
   elements.backgroundPreviewRange.textContent = weekRange;
   elements.backgroundPreviewCourseCount.textContent = `${
-    week === state.anchor?.week ? "当前周" : `第 ${week} 周`
+    week === currentWeek ? "当前周" : `第 ${week} 周`
   } · ${weekCourses.length} 门课程`;
 
   const availableWeeks = [
@@ -670,7 +676,7 @@ export function handleDailyReminderTimeChange() {
   saveReminderSettings();
 }
 
-export function resetBackgroundSettings() {
+export function resetBackgroundSettings({ silent = false } = {}) {
   if (state.backgroundSettings.uri.startsWith("blob:")) {
     URL.revokeObjectURL(state.backgroundSettings.uri);
   }
@@ -678,7 +684,7 @@ export function resetBackgroundSettings() {
   try {
     window.GDUTSchedule?.clearBackgroundMedia?.();
   } catch {}
-  toast("已恢复默认背景");
+  if (!silent) toast("已恢复默认背景");
 }
 
 export function openBackgroundPicker() {
@@ -734,6 +740,8 @@ export function openBackgroundPicker() {
   elements.backgroundFileInput.click();
 }
 
+let browserBgProbeSeq = 0;
+
 export async function handleBrowserBackgroundFile(file) {
   if (!file) return;
   const mediaType = file.type.startsWith("video/")
@@ -749,16 +757,29 @@ export async function handleBrowserBackgroundFile(file) {
     toast("文件过大，请选择 80 MB 以内的图片或视频");
     return;
   }
+  const seq = ++browserBgProbeSeq;
   const uri = URL.createObjectURL(file);
   if (mediaType === "video") {
     const probe = document.createElement("video");
     probe.preload = "metadata";
     const duration = await new Promise((resolve) => {
-      probe.onloadedmetadata = () => resolve(probe.duration);
-      probe.onerror = () => resolve(0);
+      let settled = false;
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = window.setTimeout(() => done(0), 6000);
+      probe.onloadedmetadata = () => done(probe.duration);
+      probe.onerror = () => done(0);
       probe.src = uri;
     });
     releaseVideoElement(probe);
+    if (seq !== browserBgProbeSeq) {
+      URL.revokeObjectURL(uri);
+      return;
+    }
     if (!Number.isFinite(duration) || duration <= 0 || duration > 10.05) {
       URL.revokeObjectURL(uri);
       toast("视频时长需不超过 10 秒");
@@ -1232,14 +1253,21 @@ function bindWidgetAppearanceControls() {
     }
   };
 
-  const openWidgetPreviewDialog = ({ hasImage, previewUrl, bgOpacity }) => {
+  const openWidgetPreviewDialog = ({
+    hasImage,
+    previewUrl,
+    bgOpacity,
+    scalePercent = 100,
+    offsetX = 0,
+    offsetY = 0,
+  }) => {
     draftHasImage = Boolean(hasImage);
     draftPreviewUrl = previewUrl || "";
-    draftScale = 100;
-    draftOffsetX = 0;
-    draftOffsetY = 0;
+    draftScale = clampInteger(scalePercent, 100, 250, 100);
+    draftOffsetX = clampInteger(offsetX, -100, 100, 0);
+    draftOffsetY = clampInteger(offsetY, -100, 100, 0);
     if (elements.widgetPreviewScale) {
-      elements.widgetPreviewScale.value = "100";
+      elements.widgetPreviewScale.value = String(draftScale);
       elements.widgetPreviewScale.disabled = !draftHasImage;
     }
     elements.widgetPreviewOpacity.value = String(clampInteger(bgOpacity, 0, 100, 95));
@@ -1287,6 +1315,11 @@ function bindWidgetAppearanceControls() {
     }
     closeDialog(elements.widgetBgPreviewDialog);
   };
+  appActions.closeWidgetBgPreview = closeWidgetPreview;
+  appActions.resetWidgetAppearanceUi = () => {
+    current = { hasImage: false, bgOpacity: 95, scalePercent: 100, offsetX: 0, offsetY: 0 };
+    renderWidgetAppearanceState(current);
+  };
 
   elements.widgetPreviewScale?.addEventListener("input", renderPreviewCard);
   elements.widgetPreviewOpacity?.addEventListener("input", renderPreviewCard);
@@ -1307,7 +1340,13 @@ function bindWidgetAppearanceControls() {
         draftOffsetX,
         draftOffsetY,
       );
-      current = { hasImage: true, bgOpacity };
+      current = {
+        hasImage: true,
+        bgOpacity,
+        scalePercent: draftScale,
+        offsetX: draftOffsetX,
+        offsetY: draftOffsetY,
+      };
     } else {
       window.GDUTSchedule?.setWidgetAppearance?.(bgOpacity, 35);
       current = { ...current, bgOpacity };
@@ -1318,6 +1357,7 @@ function bindWidgetAppearanceControls() {
   });
 
   elements.widgetBgPreviewBtn?.addEventListener("click", () => {
+    current = { ...current, ...loadAppearance() };
     const previewUrl = current.hasImage
       ? window.GDUTSchedule?.getWidgetBackgroundPreview?.() || ""
       : "";
@@ -1325,39 +1365,61 @@ function bindWidgetAppearanceControls() {
       hasImage: Boolean(current.hasImage && previewUrl),
       previewUrl,
       bgOpacity: current.bgOpacity ?? 95,
+      scalePercent: current.scalePercent ?? 100,
+      offsetX: current.offsetX ?? 0,
+      offsetY: current.offsetY ?? 0,
     });
   });
 
   elements.widgetBgClear.addEventListener("click", () => {
     window.GDUTSchedule?.clearWidgetBackgroundImage?.();
     window.GDUTSchedule?.setWidgetAppearance?.(95, 35);
-    current = { hasImage: false, bgOpacity: 95 };
+    current = { hasImage: false, bgOpacity: 95, scalePercent: 100, offsetX: 0, offsetY: 0 };
     renderWidgetAppearanceState(current);
     toast("小组件已恢复默认背景");
   });
 
+  let pendingWidgetBgCleanup = null;
   elements.widgetBgChoose.addEventListener("click", () => {
     const api = window.GDUTSchedule;
     if (!api?.pickWidgetBackgroundImage) {
       toast("请在 Android 手机端使用小组件背景设置");
       return;
     }
+    pendingWidgetBgCleanup?.();
     const requestId = `widgetbg-${Date.now()}`;
+    let timer = null;
+    const cleanup = () => {
+      window.removeEventListener("gdut-widget-background", onResult);
+      if (timer) window.clearTimeout(timer);
+      timer = null;
+      if (pendingWidgetBgCleanup === cleanup) pendingWidgetBgCleanup = null;
+    };
     const onResult = (event) => {
       const detail = event.detail;
       if (detail?.requestId !== requestId) return;
-      window.removeEventListener("gdut-widget-background", onResult);
+      cleanup();
       if (detail.success) {
         openWidgetPreviewDialog({
           hasImage: true,
           previewUrl: detail.previewDataUrl || "",
           bgOpacity: current.bgOpacity ?? 75,
+          scalePercent: 100,
+          offsetX: 0,
+          offsetY: 0,
         });
       } else if (detail.message && detail.message !== "未选择图片") {
         toast(detail.message);
       }
     };
+    pendingWidgetBgCleanup = cleanup;
+    timer = window.setTimeout(cleanup, 120_000);
     window.addEventListener("gdut-widget-background", onResult);
-    api.pickWidgetBackgroundImage(requestId);
+    try {
+      api.pickWidgetBackgroundImage(requestId);
+    } catch {
+      cleanup();
+      toast("无法打开系统相册，请稍后重试");
+    }
   });
 }

@@ -17,6 +17,7 @@ public class CourseReminderReceiver extends BroadcastReceiver {
     static final String ACTION_UPDATE = "edu.gdut.schedule.UPDATE_FOCUS";
     static final String ACTION_CANCEL = "edu.gdut.schedule.CANCEL_FOCUS";
     static final String ACTION_REPLENISH = "edu.gdut.schedule.REPLENISH_FOCUS";
+    static final String ACTION_WIDGET_MIDNIGHT_REFRESH = "edu.gdut.schedule.WIDGET_MIDNIGHT_REFRESH";
     static final String ACTION_TEST = "edu.gdut.schedule.TEST_FOCUS";
     static final String ACTION_TEST_CANCEL = "edu.gdut.schedule.TEST_CANCEL_FOCUS";
     static final String ACTION_DISMISS_ISLAND = "edu.gdut.schedule.DISMISS_ISLAND";
@@ -25,6 +26,8 @@ public class CourseReminderReceiver extends BroadcastReceiver {
     static final String EXTRA_UPDATE_REQUEST_CODE = "update_request_code";
     static final String EXTRA_NOTIFICATION_ID = "notification_id";
     static final String EXTRA_TASK_ID = "task_id";
+    static final String EXTRA_EVENT_ID = "event_id";
+    static final String EXTRA_EXPIRE_AT = "expire_at";
     static final String CHANNEL_ID = "course_focus";
     static final String CHANNEL_SILENT_ID = "course_focus_silent";
     static final int NOTIFICATION_ID = 4301;
@@ -41,6 +44,13 @@ public class CourseReminderReceiver extends BroadcastReceiver {
             int notificationId =
                 intent.getIntExtra(EXTRA_NOTIFICATION_ID, NOTIFICATION_ID);
             if (ACTION_CANCEL.equals(action) || ACTION_DISMISS_ISLAND.equals(action)) {
+                if (ACTION_DISMISS_ISLAND.equals(action)) {
+                    String eventId = intent.getStringExtra(EXTRA_EVENT_ID);
+                    long expireAt = intent.getLongExtra(EXTRA_EXPIRE_AT, 0L);
+                    if (eventId != null && !eventId.isEmpty()) {
+                        FocusScheduler.markEventDismissed(context, eventId, expireAt);
+                    }
+                }
                 FocusNotificationDispatcher.cancel(context, notificationId);
                 return;
             }
@@ -48,9 +58,33 @@ public class CourseReminderReceiver extends BroadcastReceiver {
                 String taskId = intent.getStringExtra(EXTRA_TASK_ID);
                 if (taskId != null && !taskId.isEmpty()) {
                     WidgetDataStore.markTaskCompleted(context, taskId);
+                    if (WidgetDataStore.clearPinnedTaskIfMatches(context, taskId)) {
+                        FocusNotificationDispatcher.cancel(
+                            context,
+                            PINNED_TASK_NOTIFICATION_ID
+                        );
+                    }
                 }
-                FocusNotificationDispatcher.cancel(context, notificationId);
-                FocusNotificationDispatcher.cancel(context, PINNED_TASK_NOTIFICATION_ID);
+                if (notificationId > 0) {
+                    FocusNotificationDispatcher.cancel(context, notificationId);
+                }
+                return;
+            }
+            if (ACTION_WIDGET_MIDNIGHT_REFRESH.equals(action)) {
+                PendingResult pending = goAsync();
+                Context appContext = context.getApplicationContext();
+                new Thread(
+                    () -> {
+                        try {
+                            WidgetDataStore.refreshAllWidgets(appContext);
+                            FocusScheduler.scheduleNextMidnightWidgetRefresh(appContext);
+                        } catch (Exception ignored) {
+                        } finally {
+                            pending.finish();
+                        }
+                    },
+                    "widget-midnight-refresh"
+                ).start();
                 return;
             }
             if (ACTION_REPLENISH.equals(action)) {
@@ -92,7 +126,7 @@ public class CourseReminderReceiver extends BroadcastReceiver {
                 String raw = intent.getStringExtra(EXTRA_EVENT);
                 if (raw != null) {
                     JSONObject event = new JSONObject(raw);
-                    if (isExpired(event)) {
+                    if (isExpired(event) || FocusScheduler.isEventDismissed(context, event.optString("id", ""))) {
                         FocusNotificationDispatcher.cancel(context, notificationId);
                         return;
                     }
@@ -106,6 +140,9 @@ public class CourseReminderReceiver extends BroadcastReceiver {
                 JSONObject event = new JSONObject(raw);
                 if (isExpired(event)) {
                     FocusNotificationDispatcher.cancel(context, notificationId);
+                    return;
+                }
+                if (!isNotificationActive(context, notificationId)) {
                     return;
                 }
                 if ("course".equals(event.optString("kind", "course"))) {
@@ -123,6 +160,20 @@ public class CourseReminderReceiver extends BroadcastReceiver {
             }
         } catch (Exception ignored) {
             // A malformed alarm must never crash the app.
+        }
+    }
+
+    private static boolean isNotificationActive(Context context, int notificationId) {
+        NotificationManager manager =
+            (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return false;
+        try {
+            for (android.service.notification.StatusBarNotification item : manager.getActiveNotifications()) {
+                if (item.getId() == notificationId) return true;
+            }
+            return false;
+        } catch (Exception ignored) {
+            return true;
         }
     }
 
@@ -216,7 +267,7 @@ public class CourseReminderReceiver extends BroadcastReceiver {
         completeIntent.putExtra(EXTRA_NOTIFICATION_ID, notificationId);
         PendingIntent completePi = PendingIntent.getBroadcast(
             context,
-            Math.abs(("done-" + taskId).hashCode()),
+            ("done-" + taskId + "-" + notificationId).hashCode() & 0x7fffffff,
             completeIntent,
             flags
         );
@@ -227,9 +278,17 @@ public class CourseReminderReceiver extends BroadcastReceiver {
             Intent dismissIntent = new Intent(context, CourseReminderReceiver.class);
             dismissIntent.setAction(ACTION_DISMISS_ISLAND);
             dismissIntent.putExtra(EXTRA_NOTIFICATION_ID, notificationId);
+            String eventId = event.optString("id", "");
+            if (!eventId.isEmpty()) {
+                dismissIntent.putExtra(EXTRA_EVENT_ID, eventId);
+                dismissIntent.putExtra(
+                    EXTRA_EXPIRE_AT,
+                    event.optLong("expireAt", event.optLong("endAt", 0L))
+                );
+            }
             PendingIntent dismissPi = PendingIntent.getBroadcast(
                 context,
-                Math.abs(("dismiss-" + notificationId).hashCode()),
+                ("dismiss-" + notificationId).hashCode() & 0x7fffffff,
                 dismissIntent,
                 flags
             );

@@ -141,7 +141,8 @@ export function renderExams() {
   const connected =
     state.authenticated ||
     state.examAuthenticated ||
-    state.schoolCourses.length > 0;
+    state.schoolCourses.length > 0 ||
+    state.officialExams.length > 0;
   const loginError = /登录|认证|会话/.test(state.examError);
   const customCount = exams.filter((exam) => exam.source === "custom").length;
 
@@ -312,7 +313,7 @@ export function handleExamSubmit(event) {
   );
   appActions.saveExamState();
   appActions.syncFocusSchedule();
-  renderAccount();
+  appActions.renderAccount?.();
   appActions.render();
   renderExams();
   closeDialog(elements.examDialog);
@@ -341,7 +342,7 @@ export async function deleteCustomExam(examId) {
   );
   appActions.saveExamState();
   appActions.syncFocusSchedule();
-  renderAccount();
+  appActions.renderAccount?.();
   appActions.render();
   renderExams();
   toast("自定义考试已删除");

@@ -14,22 +14,6 @@ import org.json.JSONObject;
 
 public class TodoCompactWidgetProvider extends AppWidgetProvider {
     @Override
-    public void onReceive(Context context, Intent intent) {
-        super.onReceive(context, intent);
-        if (intent == null) return;
-        if (ScheduleComboWidgetProvider.ACTION_COMPLETE_WIDGET_TASK.equals(intent.getAction())) {
-            String taskId = intent.getStringExtra(CourseReminderReceiver.EXTRA_TASK_ID);
-            if (taskId != null && !taskId.isEmpty()) {
-                WidgetDataStore.markTaskCompleted(context, taskId);
-                FocusNotificationDispatcher.cancel(
-                    context,
-                    CourseReminderReceiver.PINNED_TASK_NOTIFICATION_ID
-                );
-            }
-        }
-    }
-
-    @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         if (appWidgetIds == null) return;
         for (int appWidgetId : appWidgetIds) {
@@ -52,6 +36,7 @@ public class TodoCompactWidgetProvider extends AppWidgetProvider {
         views.setTextViewText(R.id.widget_todo_compact_heading, pendingCount + " 项待办");
 
         PendingIntent launchPi = CourseReminderReceiver.appIntent(context);
+        views.setOnClickPendingIntent(R.id.widget_todo_compact_root, launchPi);
         views.setOnClickPendingIntent(R.id.widget_todo_compact_header, launchPi);
         views.setOnClickPendingIntent(R.id.widget_todo_compact_empty, launchPi);
 
@@ -82,12 +67,13 @@ public class TodoCompactWidgetProvider extends AppWidgetProvider {
                 views.setTextViewText(titleIds[i], title);
                 WidgetStyleHelper.applyStaticRowOpacity(context, views, rowIds[i]);
 
-                Intent complete = new Intent(context, TodoCompactWidgetProvider.class);
-                complete.setAction(ScheduleComboWidgetProvider.ACTION_COMPLETE_WIDGET_TASK);
+                Intent complete = new Intent(context, CourseReminderReceiver.class);
+                complete.setAction(CourseReminderReceiver.ACTION_COMPLETE_TASK);
                 complete.putExtra(CourseReminderReceiver.EXTRA_TASK_ID, taskId);
+                complete.putExtra(CourseReminderReceiver.EXTRA_NOTIFICATION_ID, 0);
                 PendingIntent pi = PendingIntent.getBroadcast(
                     context,
-                    Math.abs(("todo2x2-done-" + taskId + "-" + i).hashCode()),
+                    ("todo2x2-done-" + taskId + "-" + i).hashCode() & 0x7fffffff,
                     complete,
                     flags
                 );

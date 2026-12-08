@@ -24,6 +24,8 @@ import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 
@@ -36,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Calendar;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 public class LoginActivity extends Activity {
     static final String EXTRA_DARK_THEME = "dark_theme";
@@ -47,6 +50,7 @@ public class LoginActivity extends Activity {
     private ProgressBar progressBar;
     private TextView statusText;
     private boolean darkTheme;
+    private Object backInvokedCallback;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private boolean verifying;
@@ -67,7 +71,19 @@ public class LoginActivity extends Activity {
         configureWindow();
         buildLayout();
         configureWebView();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback = Api33Back.register(this, this::handleBackNavigation);
+        }
         webView.loadUrl(LOGIN_URL);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (getIntent() == null || !getIntent().hasExtra(EXTRA_DARK_THEME)) {
+            darkTheme = resolveDarkTheme();
+            configureWindow();
+        }
     }
 
     private boolean resolveDarkTheme() {
@@ -124,21 +140,22 @@ public class LoginActivity extends Activity {
                     Insets bars = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
                     );
+                    Insets ime = insets.getInsets(WindowInsets.Type.ime());
                     view.setPadding(
                         padH + bars.left,
                         padV + bars.top,
                         padH + bars.right,
-                        padV + bars.bottom
+                        padV + Math.max(bars.bottom, ime.bottom)
                     );
-                } else {
-                    view.setPadding(
-                        padH + insets.getSystemWindowInsetLeft(),
-                        padV + insets.getSystemWindowInsetTop(),
-                        padH + insets.getSystemWindowInsetRight(),
-                        padV + insets.getSystemWindowInsetBottom()
-                    );
+                    return WindowInsets.CONSUMED;
                 }
-                return insets;
+                view.setPadding(
+                    padH + insets.getSystemWindowInsetLeft(),
+                    padV + insets.getSystemWindowInsetTop(),
+                    padH + insets.getSystemWindowInsetRight(),
+                    padV + insets.getSystemWindowInsetBottom()
+                );
+                return insets.consumeSystemWindowInsets();
             }
         );
 
@@ -213,7 +230,15 @@ public class LoginActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " GDUTSchedule/1.6");
+        String appVersion = "3.0.0";
+        try {
+            String pkgVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (pkgVer != null && !pkgVer.trim().isEmpty()) {
+                appVersion = pkgVer.trim();
+            }
+        } catch (Exception ignored) {
+        }
+        settings.setUserAgentString(settings.getUserAgentString() + " GDUTSchedule/" + appVersion);
         WebView.setWebContentsDebuggingEnabled(false);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
@@ -231,6 +256,9 @@ public class LoginActivity extends Activity {
                         return false;
                     }
                     if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) {
+                        return true;
+                    }
+                    if (!request.isForMainFrame()) {
                         return true;
                     }
                     try {
@@ -258,7 +286,7 @@ public class LoginActivity extends Activity {
     }
 
     private void verifyTimetableAccess(String url) {
-        if (authenticated || isFinishing() || url == null) return;
+        if (authenticated || isFinishing() || isDestroyed() || url == null) return;
         Uri parsed = Uri.parse(url);
         if (!"jxfw.gdut.edu.cn".equalsIgnoreCase(parsed.getHost())) {
             statusText.setText("请完成学校统一认证");
@@ -279,32 +307,32 @@ public class LoginActivity extends Activity {
         verifying = true;
         reverifyPending = false;
         statusText.setText("正在确认登录状态…");
-        executor.execute(
-            () -> {
-                boolean hasAccess = probeTimetable(cookie);
-                runOnUiThread(
-                    () -> {
-                        verifying = false;
-                        if (isFinishing()) return;
-                        if (hasAccess) {
-                            authenticated = true;
-                            statusText.setText("认证成功，正在载入课表…");
-                            getSharedPreferences("session", MODE_PRIVATE)
-                                .edit()
-                                .putBoolean("authenticated", true)
-                                .apply();
-                            setResult(RESULT_OK);
-                            finish();
-                        } else if (reverifyPending && webView != null) {
-                            reverifyPending = false;
-                            verifyTimetableAccess(webView.getUrl());
-                        } else {
-                            statusText.setText("请完成学校统一认证");
+        try {
+            executor.execute(
+                () -> {
+                    boolean hasAccess = probeTimetable(cookie);
+                    runOnUiThread(
+                        () -> {
+                            verifying = false;
+                            if (isFinishing() || isDestroyed()) return;
+                            if (hasAccess) {
+                                authenticated = true;
+                                statusText.setText("认证成功，正在载入课表…");
+                                setResult(RESULT_OK);
+                                finish();
+                            } else if (reverifyPending && webView != null) {
+                                reverifyPending = false;
+                                verifyTimetableAccess(webView.getUrl());
+                            } else {
+                                statusText.setText("请完成学校统一认证");
+                            }
                         }
-                    }
-                );
-            }
-        );
+                    );
+                }
+            );
+        } catch (RejectedExecutionException ignored) {
+            verifying = false;
+        }
     }
 
     private static String defaultAcademicSemester() {
@@ -344,6 +372,7 @@ public class LoginActivity extends Activity {
                 connection.setInstanceFollowRedirects(false);
 
                 int status = connection.getResponseCode();
+                cookie = MainActivity.mergeResponseCookies(cookie, connection);
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                     String location = connection.getHeaderField("Location");
                     if (location == null || location.isEmpty()) return false;
@@ -362,9 +391,9 @@ public class LoginActivity extends Activity {
                 try (InputStream stream = connection.getInputStream();
                     BufferedReader reader =
                         new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-                    char[] buffer = new char[2048];
+                    char[] buffer = new char[4096];
                     int read;
-                    while ((read = reader.read(buffer)) != -1 && output.length() < 16_384) {
+                    while ((read = reader.read(buffer)) != -1 && output.length() < 262_144) {
                         output.append(buffer, 0, read);
                     }
                 }
@@ -392,20 +421,52 @@ public class LoginActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            Api33Back.unregister(this, backInvokedCallback);
+            backInvokedCallback = null;
+        }
         handler.removeCallbacks(verifyPermission);
         executor.shutdownNow();
         if (webView != null) {
             webView.stopLoading();
             webView.setWebViewClient(null);
+            ViewGroup parent = (ViewGroup) webView.getParent();
+            if (parent != null) parent.removeView(webView);
             webView.destroy();
             webView = null;
         }
         super.onDestroy();
     }
 
-    @Override
-    public void onBackPressed() {
+    private void handleBackNavigation() {
+        if (isFinishing() || isDestroyed()) return;
         if (webView != null && webView.canGoBack()) webView.goBack();
         else finish();
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleBackNavigation();
+    }
+
+    private static final class Api33Back {
+        static Object register(Activity activity, Runnable onBack) {
+            OnBackInvokedCallback callback = onBack::run;
+            activity
+                .getOnBackInvokedDispatcher()
+                .registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    callback
+                );
+            return callback;
+        }
+
+        static void unregister(Activity activity, Object token) {
+            if (token instanceof OnBackInvokedCallback) {
+                activity
+                    .getOnBackInvokedDispatcher()
+                    .unregisterOnBackInvokedCallback((OnBackInvokedCallback) token);
+            }
+        }
     }
 }

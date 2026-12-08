@@ -124,8 +124,119 @@ function normalizeGrade(record) {
   };
 }
 
+function gradeDedupeKey(grade) {
+  if (grade.scoreCode) {
+    return [
+      "code",
+      grade.scoreCode,
+      grade.termCode || grade.termName,
+      grade.course,
+      grade.assessmentType,
+      grade.studyMode,
+      grade.effective,
+    ].join("|");
+  }
+  return [
+    grade.termCode || grade.termName,
+    grade.course,
+    grade.score,
+    grade.gpaText,
+    grade.creditText,
+    grade.assessmentType,
+    grade.studyMode,
+    grade.effective,
+  ].join("|");
+}
+
 export function normalizeGrades(records) {
-  return (records || []).map(normalizeGrade).filter(Boolean);
+  const seen = new Set();
+  const normalized = [];
+  for (const record of records || []) {
+    const grade = normalizeGrade(record);
+    if (!grade) continue;
+    const key = gradeDedupeKey(grade);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(grade);
+  }
+  return normalized;
+}
+
+function isRetakeOrMakeup(grade) {
+  const combined = `${grade?.assessmentType || ""} ${grade?.studyMode || ""} ${grade?.scoreNote || ""} ${grade?.note || ""}`;
+  return /补考|重修|缓考/.test(combined);
+}
+
+function isRetake(grade) {
+  const combined = `${grade?.assessmentType || ""} ${grade?.studyMode || ""} ${grade?.scoreNote || ""} ${grade?.note || ""}`;
+  return /重修/.test(combined);
+}
+
+function pickPreferredGradeEntry(entries, preferPredicate) {
+  let best = entries[0];
+  for (const candidate of entries.slice(1)) {
+    const bestGpa = Number.isFinite(best.grade.gpa) ? best.grade.gpa : -1;
+    const candGpa = Number.isFinite(candidate.grade.gpa)
+      ? candidate.grade.gpa
+      : -1;
+    if (candGpa > bestGpa) {
+      best = candidate;
+      continue;
+    }
+    if (candGpa === bestGpa) {
+      const bestTerm = Number(best.grade.termSortKey) || 0;
+      const candTerm = Number(candidate.grade.termSortKey) || 0;
+      if (
+        candTerm > bestTerm ||
+        (candTerm === bestTerm &&
+          preferPredicate(candidate.grade) &&
+          !preferPredicate(best.grade))
+      ) {
+        best = candidate;
+      }
+    }
+  }
+  return best;
+}
+
+function selectActiveGradesForGpa(grades) {
+  const list = grades || [];
+  const supersededIndexes = new Set();
+  const byTermCourse = new Map();
+  list.forEach((grade, index) => {
+    if (!isGradeEffective(grade)) return;
+    const key = `${grade.termCode || grade.termName}::${grade.course}`;
+    if (!byTermCourse.has(key)) byTermCourse.set(key, []);
+    byTermCourse.get(key).push({ grade, index });
+  });
+  for (const entries of byTermCourse.values()) {
+    if (entries.length < 2) continue;
+    if (!entries.some((entry) => isRetakeOrMakeup(entry.grade))) continue;
+    const best = pickPreferredGradeEntry(entries, isRetakeOrMakeup);
+    for (const entry of entries) {
+      if (entry.index !== best.index) supersededIndexes.add(entry.index);
+    }
+  }
+
+  // Cross-term retakes ("重修") supersede earlier attempts of the same course & credit
+  // without merging normal multi-term courses such as 大学体育.
+  const byCourseCredit = new Map();
+  list.forEach((grade, index) => {
+    if (supersededIndexes.has(index) || !isGradeEffective(grade)) return;
+    const creditKey = Number.isFinite(grade.credit) ? String(grade.credit) : "";
+    const key = `${grade.course}::${creditKey}`;
+    if (!byCourseCredit.has(key)) byCourseCredit.set(key, []);
+    byCourseCredit.get(key).push({ grade, index });
+  });
+  for (const entries of byCourseCredit.values()) {
+    if (entries.length < 2) continue;
+    if (!entries.some((entry) => isRetake(entry.grade))) continue;
+    const best = pickPreferredGradeEntry(entries, isRetake);
+    for (const entry of entries) {
+      if (entry.index !== best.index) supersededIndexes.add(entry.index);
+    }
+  }
+  return { list, supersededIndexes };
 }
 
 function isGradeEffective(grade) {
@@ -147,27 +258,32 @@ export function calculateWeightedGpa(grades) {
   let weightedPoints = 0;
   let credits = 0;
   let includedCount = 0;
+  const { list, supersededIndexes } = selectActiveGradesForGpa(grades);
 
-  for (const grade of grades || []) {
-    if (!gradesTowardGpa(grade)) continue;
+  list.forEach((grade, index) => {
+    if (supersededIndexes.has(index) || !gradesTowardGpa(grade)) return;
     weightedPoints += grade.gpa * grade.credit;
     credits += grade.credit;
     includedCount += 1;
-  }
+  });
 
   return {
     gpa: credits > 0 ? weightedPoints / credits : null,
     credits,
     includedCount,
-    excludedCount: (grades || []).length - includedCount,
+    excludedCount: list.length - includedCount,
   };
 }
 
 function positiveCreditTotal(grades) {
-  return (grades || []).reduce(
-    (sum, grade) =>
+  const { list, supersededIndexes } = selectActiveGradesForGpa(grades);
+  return list.reduce(
+    (sum, grade, index) =>
       sum +
-      (isGradeEffective(grade) && Number.isFinite(grade?.credit) && grade.credit > 0
+      (!supersededIndexes.has(index) &&
+      isGradeEffective(grade) &&
+      Number.isFinite(grade?.credit) &&
+      grade.credit > 0
         ? grade.credit
         : 0),
     0,
@@ -256,5 +372,5 @@ export function formatGradeGpa(value) {
 export function formatGradeCredit(value) {
   if (!Number.isFinite(value)) return "—";
   const rounded = Math.round(Number(value) * 100) / 100;
-  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+  return String(rounded);
 }

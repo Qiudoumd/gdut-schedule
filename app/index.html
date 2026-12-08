@@ -56,7 +56,7 @@
         <section id="schedule-view" class="view-panel" aria-label="课表">
           <div class="hero-schedule">
             <div>
-              <p class="card-kicker">2026 秋季学期</p>
+              <p class="card-kicker" data-semester-label>2026 秋季学期</p>
               <h2 id="week-heading">第 9 周</h2>
               <p id="week-range" class="week-range"></p>
             </div>
@@ -475,10 +475,18 @@
               </svg>
             </div>
             <div>
-              <p class="card-kicker">广东工业大学 · v3.0.0</p>
+              <p class="card-kicker">广东工业大学 · v3.0.1</p>
               <h2>我的课表</h2>
               <p id="account-status" class="profile-status">未连接学校教务</p>
             </div>
+          </section>
+
+          <section id="mine-permission-banner" class="permission-banner hidden" aria-live="polite">
+            <div class="permission-banner-copy">
+              <strong id="mine-permission-banner-title">后台权限尚未开全</strong>
+              <span id="mine-permission-banner-sub">开启后，不打开 App 也能准时收到课前与考试提醒。</span>
+            </div>
+            <button id="mine-permission-banner-action" class="permission-banner-btn" type="button">去修复</button>
           </section>
 
           <section class="settings-card">
@@ -551,31 +559,98 @@
           <section class="settings-card focus-card">
             <div class="settings-heading">
               <div>
-                <p class="card-kicker">焦点通知</p>
-                <h3>焦点通知与上岛测试</h3>
+                <p class="card-kicker">提醒与状态栏上岛</p>
+                <h3>后台推送与灵动岛配置</h3>
               </div>
               <span id="focus-support" class="focus-state-pill" aria-live="polite">检测中</span>
             </div>
-            <div class="focus-status-list focus-status-primary">
-              <div><span>上岛能力</span><strong id="focus-island-feature">检测中…</strong></div>
-              <div><span>通知权限</span><strong id="focus-permission">检测中…</strong></div>
-              <div><span>下次提醒</span><strong id="focus-next">正在计算…</strong></div>
+
+            <div class="perm-principle-note">
+              <strong>为什么 4 项都必开？</strong>
+              <span>本 App 为纯本地闹钟提醒（无云端推送服务器），需放行以下 4 项后，不打开 App、划掉后台或重启手机也能准时收到课前与考试提醒。</span>
             </div>
-            <div class="focus-actions focus-actions-primary">
-              <button id="focus-test" class="primary-button" type="button">发送测试通知</button>
-              <button id="focus-cancel" class="secondary-button" type="button">收起测试</button>
+
+            <div class="perm-group-head">
+              <span class="perm-group-title">一、后台静默推送必开（4 项）</span>
+              <span id="focus-bg-progress" class="perm-group-progress">检测中…</span>
             </div>
+            <div id="focus-bg-checklist" class="perm-checklist"></div>
+
+            <div class="perm-group-head">
+              <span id="focus-island-group-title" class="perm-group-title">二、开启状态栏实时通知 / 灵动岛</span>
+              <span id="focus-island-progress" class="perm-group-progress">检测中…</span>
+            </div>
+            <div id="focus-island-checklist" class="perm-checklist"></div>
+
+            <div class="focus-test-panel">
+              <div class="focus-test-head">
+                <strong>三、发送测试提醒</strong>
+                <span id="focus-test-expect" class="perm-expect-badge">检测中</span>
+              </div>
+              <p class="focus-test-copy">
+                选择提醒场景后立即发送，实时验证顶部胶囊或高优先级横幅样式。
+              </p>
+              <div
+                id="focus-scene-control"
+                class="segmented-control focus-scene-segmented"
+                role="tablist"
+                aria-label="测试提醒场景"
+              >
+                <button
+                  class="segmented-option is-selected"
+                  data-focus-scene="course"
+                  type="button"
+                  role="tab"
+                  aria-selected="true"
+                >
+                  课前提醒
+                </button>
+                <button
+                  id="focus-exam-test"
+                  class="segmented-option"
+                  data-focus-scene="exam"
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                >
+                  考试提醒
+                </button>
+                <button
+                  id="focus-course-day-test"
+                  class="segmented-option"
+                  data-focus-scene="tomorrow"
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                >
+                  明日课程
+                </button>
+              </div>
+              <div class="focus-actions focus-actions-primary">
+                <button id="focus-test" class="primary-button" type="button">发送课前测试</button>
+                <button id="focus-cancel" class="secondary-button" type="button">收起</button>
+              </div>
+            </div>
+
             <details class="focus-diagnostics">
               <summary>
                 <span class="focus-diag-summary-left">
                   <span class="focus-diag-dot" aria-hidden="true"></span>
-                  <span>系统诊断与权限设置</span>
+                  <span>开发者诊断与系统详情</span>
                 </span>
                 <svg class="focus-diag-chevron" viewBox="0 0 24 24" aria-hidden="true">
                   <path d="m6 9 6 6 6-6" />
                 </svg>
               </summary>
               <div class="focus-diag-body">
+                <div class="focus-diag-section">
+                  <p class="focus-diag-title">核心状态</p>
+                  <div class="focus-status-list focus-status-primary">
+                    <div><span>上岛能力</span><strong id="focus-island-feature">检测中…</strong></div>
+                    <div><span>通知权限</span><strong id="focus-permission">检测中…</strong></div>
+                    <div><span>下次提醒</span><strong id="focus-next">正在计算…</strong></div>
+                  </div>
+                </div>
                 <div class="focus-diag-section">
                   <p class="focus-diag-title">运行状态诊断</p>
                   <div class="focus-status-list">
@@ -591,15 +666,7 @@
                   </div>
                 </div>
                 <div class="focus-diag-section">
-                  <p class="focus-diag-title">场景模拟测试</p>
-                  <div class="focus-content-actions focus-content-actions-secondary">
-                    <button id="focus-exam-test" class="quiet-button" type="button">考试岛测试</button>
-                    <button id="focus-course-day-test" class="quiet-button" type="button">明日课程岛</button>
-                    <button id="focus-test-delay" class="quiet-button" type="button">10 秒后模拟</button>
-                  </div>
-                </div>
-                <div class="focus-diag-section">
-                  <p class="focus-diag-title">系统权限快捷入口</p>
+                  <p class="focus-diag-title">系统权限直达</p>
                   <div class="focus-background-actions">
                     <button id="focus-background-settings" class="quiet-button" type="button">允许自启动</button>
                     <button id="focus-exact-settings" class="quiet-button" type="button">允许精确提醒</button>
@@ -609,12 +676,12 @@
                     </button>
                   </div>
                 </div>
+                <p id="focus-reminder-summary" class="settings-copy compact-copy">
+                  课前 30 分钟、考试前 30 分钟及每日 18:00 自动推送；修改提醒节奏请前往「自定义」。
+                </p>
+                <p id="focus-notice" class="settings-copy compact-copy"></p>
               </div>
             </details>
-            <p id="focus-reminder-summary" class="settings-copy compact-copy">
-              课前 30 分钟、考试前 30 分钟及每日 18:00 自动推送；点击「发送测试通知」可立即预览效果。
-            </p>
-            <p id="focus-notice" class="settings-copy compact-copy"></p>
           </section>
         </section>
       </main>
@@ -1038,7 +1105,7 @@
                     </span>
                   </div>
                   <div class="background-mini-hero">
-                    <span>2026 秋季学期</span>
+                    <span data-semester-label>2026 秋季学期</span>
                     <strong id="background-preview-week">第 9 周</strong>
                     <small id="background-preview-range">登录后自动定位</small>
                     <div class="background-mini-arrows"><span>‹</span><span>›</span></div>
@@ -1195,6 +1262,39 @@
           <button id="sync-update-dismiss" class="quiet-button" type="button">知道了</button>
           <button id="sync-update-go-exams" class="primary-button hidden" type="button">查看考试</button>
           <button id="sync-update-go-grades" class="primary-button hidden" type="button">查看成绩</button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="permission-guide-dialog"
+      class="dialog-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="permission-guide-title"
+    >
+      <div class="dialog permission-guide-dialog">
+        <div class="dialog-head">
+          <div>
+            <p class="card-kicker">课表同步完成</p>
+            <h2 id="permission-guide-title" tabindex="-1">再配几步，不打开 App 也能提醒</h2>
+          </div>
+          <button id="close-permission-guide" class="dialog-close" type="button" aria-label="关闭">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 6 18 18M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+        <p id="permission-guide-subtitle" class="permission-guide-subtitle">
+          检测到本机还有关键权限未开启，配好后锁屏或划掉后台也能准时推送。
+        </p>
+        <div id="permission-guide-note" class="perm-principle-note">
+          已按你的设备匹配对应系统开关；在系统里开启后返回本页会自动刷新状态。
+        </div>
+        <div id="permission-guide-list" class="perm-checklist permission-guide-list"></div>
+        <div class="dialog-action-row permission-guide-actions">
+          <button id="permission-guide-later" class="quiet-button" type="button">稍后再说</button>
+          <button id="permission-guide-done" class="primary-button" type="button">我已了解，开始使用</button>
         </div>
       </div>
     </div>

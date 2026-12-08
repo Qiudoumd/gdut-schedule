@@ -172,6 +172,24 @@ final class FocusNotificationDispatcher {
         return device.contains("vivo") || device.contains("iqoo");
     }
 
+    static boolean isHonor() {
+        return identity().contains("honor");
+    }
+
+    static boolean isHuawei() {
+        String device = identity();
+        return device.contains("huawei") || device.contains("harmony");
+    }
+
+    static String brandFamily() {
+        if (isXiaomi()) return MODE_XIAOMI;
+        if (isOppoFamily()) return MODE_COLOROS;
+        if (isVivo()) return MODE_ORIGINOS;
+        if (isHonor()) return "honor";
+        if (isHuawei()) return "huawei";
+        return MODE_STANDARD;
+    }
+
     private static String identity() {
         return (
             String.valueOf(Build.BRAND)
@@ -201,18 +219,23 @@ final class FocusNotificationDispatcher {
 
         static void applyPromoted(
             Notification.Builder builder,
-            String shortCriticalText
+            String shortCriticalText,
+            boolean useProgressStyle,
+            int progress
         ) {
             builder.setShortCriticalText(shortCriticalText)
-                .setProgress(100, 100, false)
-                .setStyle(
-                    new Notification.ProgressStyle()
-                        .setStyledByProgress(false)
-                        .setProgress(100)
-                )
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setFlag(FLAG_PROMOTED_ONGOING, true);
+            if (useProgressStyle) {
+                int clamped = Math.max(0, Math.min(100, progress));
+                builder.setProgress(100, clamped, false)
+                    .setStyle(
+                        new Notification.ProgressStyle()
+                            .setStyledByProgress(false)
+                            .setProgress(clamped)
+                    );
+            }
             Bundle extras = new Bundle();
             extras.putBoolean(PROMOTED_ONGOING_EXTRA, true);
             builder.addExtras(extras);

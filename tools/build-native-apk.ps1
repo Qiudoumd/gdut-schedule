@@ -176,7 +176,11 @@ Write-Host "[4/6] Dexing Java classes"
 $classFiles = @(
     (Get-ChildItem $javacOutput -Recurse -Filter *.class | Select-Object -ExpandProperty FullName)
 )
-& $d8 --lib $compileJar --min-api 24 --output (Join-Path $work "dex") $classFiles
+$isReleaseBuild = [bool]($env:GDUT_RELEASE_KEYSTORE -and (Test-Path $env:GDUT_RELEASE_KEYSTORE))
+$d8Args = @()
+if ($isReleaseBuild) { $d8Args += "--release" }
+$d8Args += @("--lib", $compileJar, "--min-api", "24", "--output", (Join-Path $work "dex"))
+& $d8 @d8Args $classFiles
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 
 Write-Host "[5/6] Adding dex and assets"

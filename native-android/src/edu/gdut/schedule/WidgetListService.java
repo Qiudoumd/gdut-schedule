@@ -146,12 +146,33 @@ public class WidgetListService extends RemoteViewsService {
 
         @Override
         public long getItemId(int position) {
-            return position;
+            JSONObject item;
+            synchronized (lock) {
+                if (position < 0 || position >= items.size()) return position;
+                item = items.get(position);
+            }
+            String key =
+                item.optString("id", "")
+                    + "|"
+                    + item.optString("name", "")
+                    + "|"
+                    + item.optString("title", "")
+                    + "|"
+                    + item.optString("period", "")
+                    + "|"
+                    + item.optString("room", "")
+                    + "|"
+                    + item.optString("due", "")
+                    + "|"
+                    + item.optString("badge", "")
+                    + "|"
+                    + position;
+            return ((long) key.hashCode() << 32) ^ (position & 0xffffffffL);
         }
 
         @Override
         public boolean hasStableIds() {
-            return false;
+            return true;
         }
     }
 }

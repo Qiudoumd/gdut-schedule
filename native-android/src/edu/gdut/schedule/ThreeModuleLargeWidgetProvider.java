@@ -13,22 +13,6 @@ import org.json.JSONObject;
 
 public class ThreeModuleLargeWidgetProvider extends AppWidgetProvider {
     @Override
-    public void onReceive(Context context, Intent intent) {
-        super.onReceive(context, intent);
-        if (intent == null) return;
-        if (ScheduleComboWidgetProvider.ACTION_COMPLETE_WIDGET_TASK.equals(intent.getAction())) {
-            String taskId = intent.getStringExtra(CourseReminderReceiver.EXTRA_TASK_ID);
-            if (taskId != null && !taskId.isEmpty()) {
-                WidgetDataStore.markTaskCompleted(context, taskId);
-                FocusNotificationDispatcher.cancel(
-                    context,
-                    CourseReminderReceiver.PINNED_TASK_NOTIFICATION_ID
-                );
-            }
-        }
-    }
-
-    @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         if (appWidgetIds == null) return;
         for (int appWidgetId : appWidgetIds) {
@@ -100,8 +84,8 @@ public class ThreeModuleLargeWidgetProvider extends AppWidgetProvider {
             WidgetListService.SECTION_TASKS,
             ThreeModuleCompactWidgetProvider.taskTemplatePendingIntent(
                 context,
-                ThreeModuleLargeWidgetProvider.class,
-                appWidgetId
+                appWidgetId,
+                2
             )
         );
 

@@ -1,4 +1,5 @@
 import {
+  academicWeekForDate,
   buildCourseEvents,
   buildDailyCourseReminderEvents,
   buildVisibleCourseOccurrences,
@@ -40,12 +41,14 @@ import {
   summarizeGradeData,
 } from "./grades.js";
 import {
+  TASKS_STORAGE_KEY,
   buildTaskReminderEvents,
   buildUpcomingScheduleSummary,
   sortTasks,
   taskCountdown,
 } from "./tasks.js";
 import {
+  ensureTasksLoaded,
   handleTaskListClick,
   handleTaskSubmit,
   loadTasksFromStorage,
@@ -58,12 +61,15 @@ import {
 
 import {
   AUTO_REFRESH_MS,
+  BACKGROUND_STORAGE_KEY,
   BASE_URL,
+  DEFAULT_REMINDER_SETTINGS,
   EXAM_AUTO_REFRESH_MS,
   EXAM_STORAGE_KEY,
   EXAM_STORAGE_VERSION,
   GRADE_AUTO_REFRESH_MS,
   GRADE_STORAGE_KEY,
+  REMINDER_STORAGE_KEY,
   SEMESTER,
   SEMESTER_START_MONDAY,
   STORAGE_KEY,
@@ -234,12 +240,10 @@ function setView(view) {
     loadExamState();
     renderExams();
     renderTasks();
-    maybeSyncExams();
   }
   if (isGrades) {
     loadGradeState();
     renderGrades();
-    maybeSyncGrades();
   }
   if (isPersonalize) {
     renderPersonalize();
@@ -259,10 +263,21 @@ function setView(view) {
 
 function fallbackCourseAnchor() {
   const monday = mondayForDate(new Date());
-  const base = { week: 1, monday: new Date(SEMESTER_START_MONDAY) };
-  const week =
-    Math.floor((monday.getTime() - base.monday.getTime()) / 86_400_000 / 7) + 1;
-  return { week: Math.max(1, week), monday };
+  const week = academicWeekForDate(monday, {
+    week: 1,
+    monday: SEMESTER_START_MONDAY,
+  });
+  if (!Number.isFinite(week) || week < 1) {
+    return {
+      week: 1,
+      monday: new Date(
+        SEMESTER_START_MONDAY.getFullYear(),
+        SEMESTER_START_MONDAY.getMonth(),
+        SEMESTER_START_MONDAY.getDate(),
+      ),
+    };
+  }
+  return { week, monday };
 }
 
 function ensureCourseAnchor() {
@@ -339,6 +354,7 @@ function refreshCourseOccurrences() {
 function persistedState() {
   return {
     schemaVersion: STORAGE_VERSION,
+    semester: state.semester || SEMESTER,
     // Keep one course representation so reload does not parse duplicate rows.
     rawSchoolCourses: serializeCourses(state.schoolCourses),
     customCourseRules: state.customCourseRules,
@@ -387,6 +403,10 @@ function loadState() {
       .map(normalizeHiddenCourse)
       .filter(Boolean);
     // A stale manually selected week must not override the school's current week.
+    state.semester =
+      typeof saved.semester === "string" && /^\d{6}$/.test(saved.semester)
+        ? saved.semester
+        : null;
     state.selectedWeek = null;
     state.fetchedAt = saved.fetchedAt;
     const savedMonday = saved.anchor?.monday
@@ -402,11 +422,8 @@ function loadState() {
     state.authenticated = Boolean(saved.authenticated);
     refreshCourseOccurrences();
     state.hasSynced = state.schoolCourses.length > 0 || state.customCourseRules.length > 0;
-    state.autoRefreshPending =
-      state.schoolCourses.length > 0 &&
-      (Number(saved.schemaVersion || 0) < STORAGE_VERSION ||
-        !Number(saved.fetchedAt) ||
-        Date.now() - Number(saved.fetchedAt) > AUTO_REFRESH_MS);
+    // Campus session cookies are short-lived; keep cached login snapshot without auto-refreshing on launch.
+    state.autoRefreshPending = false;
     return state.hasSynced;
   } catch {
     return false;
@@ -550,8 +567,8 @@ function buildWidgetSnapshot() {
       .sort((a, b) => Number(a.startPeriod) - Number(b.startPeriod)),
   );
 
-  const pendingTasks = sortTasks(state.tasks || [], now)
-    .filter((t) => !t.done)
+  const allPendingTasks = sortTasks(state.tasks || [], now).filter((t) => !t.done);
+  const pendingTasks = allPendingTasks
     .slice(0, 20)
     .map((t) => {
       const cd = taskCountdown(t, now);
@@ -560,6 +577,8 @@ function buildWidgetSnapshot() {
         title: t.title,
         course: t.course || "",
         due: `${t.dueDate.slice(5)} ${t.dueTime}`,
+        dueDate: t.dueDate,
+        dueAt: t.dueAt,
         badge: cd.label,
         level: cd.level,
       };
@@ -567,14 +586,40 @@ function buildWidgetSnapshot() {
 
   const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
   const headerWeek = currentWeek ? `第 ${currentWeek} 周` : "当前学期";
+  const tomorrowWeek =
+    detectCurrentWeek(courses, tomorrow, state.anchor) || currentWeek;
+  const tomorrowHeaderWeek = tomorrowWeek ? `第 ${tomorrowWeek} 周` : "当前学期";
+  const coursesByDate = {};
+  for (const c of courses) {
+    if (!c?.dateKey || c.dateKey < todayKey) continue;
+    if (!coursesByDate[c.dateKey]) coursesByDate[c.dateKey] = [];
+    coursesByDate[c.dateKey].push(c);
+  }
+  const compactCoursesByDate = {};
+  for (const [dateKey, list] of Object.entries(coursesByDate)) {
+    compactCoursesByDate[dateKey] = formatWidgetCourses(
+      list.sort((a, b) => Number(a.startPeriod) - Number(b.startPeriod)),
+    );
+  }
+  const widgetAnchor = state.anchor || (courses.length ? fallbackCourseAnchor() : null);
+  const anchorDateKey = widgetAnchor?.monday ? localDateKey(widgetAnchor.monday) : "";
+  const anchorWeek = widgetAnchor?.week ? Number(widgetAnchor.week) : 0;
+
   return {
     updatedAt: Date.now(),
+    dateKey: todayKey,
+    tomorrowDateKey: tomorrowKey,
     weekLabel: `${headerWeek} · ${weekdays[now.getDay()]}`,
+    tomorrowWeekLabel: `${tomorrowHeaderWeek} · ${weekdays[tomorrow.getDay()]}`,
+    anchorDateKey,
+    anchorWeek,
     courseHeader: "今日课程",
     courses: todayList,
     todayCourses: todayList,
     tomorrowCourses: tomorrowList,
-    pendingCount: (state.tasks || []).filter((t) => !t.done).length,
+    coursesByDate: compactCoursesByDate,
+    pendingCount: allPendingTasks.length,
+    tasksTruncated: allPendingTasks.length > pendingTasks.length,
     tasks: pendingTasks,
   };
 }
@@ -598,13 +643,33 @@ let focusSyncTimer = null;
 let lastFocusPayloadJson = "";
 const FOCUS_SYNC_DELAY_MS = 300;
 
+function compactFocusPayload(events, maxLength = 460_000) {
+  const slim = (events || []).map((event) => {
+    const { courses: _courses, courseNames: _courseNames, ...rest } = event;
+    return rest;
+  });
+  let payload = JSON.stringify(slim);
+  if (payload.length <= maxLength) return payload;
+  let low = 0;
+  let high = slim.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (JSON.stringify(slim.slice(0, mid)).length <= maxLength) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return JSON.stringify(slim.slice(0, low));
+}
+
 function flushFocusSchedule() {
   focusSyncTimer = null;
   const api = window.GDUTSchedule;
   syncWidgetSnapshot();
   if (!api?.syncFocusEvents) return;
   try {
-    const payload = JSON.stringify(focusEvents());
+    const payload = compactFocusPayload(focusEvents());
     if (payload === lastFocusPayloadJson) return;
     lastFocusPayloadJson = payload;
     api.syncFocusEvents(payload);
@@ -619,15 +684,613 @@ function syncFocusSchedule() {
   focusSyncTimer = setTimeout(flushFocusSchedule, FOCUS_SYNC_DELAY_MS);
 }
 
+const PERMISSION_GUIDE_STORAGE_KEY = "gdut-permission-guide-v1";
+
+function loadPermissionGuideState() {
+  try {
+    const raw = JSON.parse(
+      localStorage.getItem(PERMISSION_GUIDE_STORAGE_KEY) || "null",
+    );
+    state.permissionGuide = {
+      autostartConfirmed: Boolean(raw?.autostartConfirmed),
+      islandConfirmed: Boolean(raw?.islandConfirmed),
+      firstSyncPrompted: Boolean(raw?.firstSyncPrompted),
+    };
+  } catch {
+    state.permissionGuide = {
+      autostartConfirmed: false,
+      islandConfirmed: false,
+      firstSyncPrompted: false,
+    };
+  }
+}
+
+function savePermissionGuideState() {
+  try {
+    localStorage.setItem(
+      PERMISSION_GUIDE_STORAGE_KEY,
+      JSON.stringify(state.permissionGuide),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function resolveBrandGuide(status) {
+  const vendorMode = status?.vendorMode || "standard";
+  const sdkInt = Number(status?.sdkInt || 0);
+  const rawIdentity = `${status?.manufacturer || ""} ${status?.brand || ""}`.toLowerCase();
+  const brandFamily =
+    status?.brandFamily ||
+    (vendorMode === "xiaomi"
+      ? "xiaomi"
+      : vendorMode === "coloros"
+        ? "coloros"
+        : vendorMode === "originos"
+          ? "originos"
+          : rawIdentity.includes("honor")
+            ? "honor"
+            : rawIdentity.includes("huawei") || rawIdentity.includes("harmony")
+              ? "huawei"
+              : "standard");
+
+  if (brandFamily === "coloros") {
+    const hasNativeLive = sdkInt >= 36;
+    return {
+      family: "coloros",
+      label: hasNativeLive ? "ColorOS 16（OPPO / 一加 / 真我）" : "ColorOS（OPPO / 一加 / 真我）",
+      autostartPath:
+        "路径：应用管理 → 广工课表 → 耗电管理 → 开启「允许完全后台行为」和「允许应用自启动」。",
+      islandGroupTitle: hasNativeLive
+        ? "二、开启流体云 / 实时通知（OPPO / 一加 / 真我）"
+        : "二、本机提醒样式说明（OPPO / 一加 / 真我）",
+      islandTitle: hasNativeLive ? "开启流体云 / 实时通知权限" : "高优先级横幅提醒",
+      islandTag: hasNativeLive ? "上岛必开" : "无需开岛",
+      islandDesc: hasNativeLive
+        ? "Android 16 需单独开启实时通知授权，否则只会显示普通横幅，不会在顶部显示流体云胶囊。"
+        : "当前系统版本低于 Android 16，提醒将以高优先级顶部横幅和锁屏通知展示，无需额外开启流体云。",
+      islandPath: hasNativeLive
+        ? "路径：点「去开启」优先直达实时通知页；若未看到，请到「系统设置 → 通知与控制中心 → 流体云」开启广工课表。"
+        : "路径：确保通知管理中已允许「横幅通知」与「锁屏通知」。",
+      expectIsland: "流体云胶囊",
+      supportsIsland: hasNativeLive,
+      canDetectIsland: hasNativeLive,
+      usePromotedIntent: hasNativeLive,
+    };
+  }
+
+  if (brandFamily === "xiaomi") {
+    const islandCapable = Boolean(status?.islandFeature === true && Number(status?.protocol || 0) >= 3);
+    return {
+      family: "xiaomi",
+      label: "小米 / Redmi（HyperOS）",
+      autostartPath:
+        "路径：点「去开启」直达「自启动管理」勾选广工课表；同时在省电策略中选择「无限制」，避免划掉后台或重启后漏推。",
+      islandGroupTitle: islandCapable
+        ? "二、开启小米超级岛（焦点通知）"
+        : "二、本机提醒样式说明（小米 / Redmi）",
+      islandTitle: islandCapable ? "开启焦点通知权限" : "高优先级横幅提醒",
+      islandTag: islandCapable ? "上岛必开" : "无需开岛",
+      islandDesc: islandCapable
+        ? "开启后，课前倒计时、考试安排和明日课程会以超级岛胶囊形式常驻状态栏顶部。"
+        : "当前系统未提供 HyperOS 3 超级岛能力，提醒会以高优先级通知栏与锁屏横幅展示。",
+      islandPath: islandCapable
+        ? "路径：点「去开启」→ 打开「焦点通知」开关；若侧载安装包未显示该开关，受系统白名单限制会自动退回高优先级横幅提醒。"
+        : "路径：在系统通知设置中保持「允许通知」与「悬浮通知」开启即可。",
+      expectIsland: "小米超级岛",
+      supportsIsland: islandCapable,
+      canDetectIsland: islandCapable,
+      usePromotedIntent: false,
+    };
+  }
+
+  if (brandFamily === "originos") {
+    return {
+      family: "originos",
+      label: "vivo / iQOO（OriginOS）",
+      autostartPath:
+        "路径：i管家 → 应用管理 → 权限管理 → 自启动，开启「广工课表」防止划掉后台卡片或重启后失效。",
+      islandGroupTitle: "二、OriginOS 原子岛与后台高耗电",
+      islandTitle: "确认原子通知与后台高耗电",
+      islandTag: "系统策略",
+      islandDesc:
+        "已按 vivo 官方原子通知格式发送；是否上岛由系统场景策略决定，未上岛时自动显示高优先级顶部横幅。",
+      islandPath:
+        "路径：系统设置 → 通知与状态栏 → 原子通知，确认未屏蔽广工课表；并在电池中开启「允许后台高耗电」。",
+      expectIsland: "原子岛 / 横幅",
+      supportsIsland: true,
+      canDetectIsland: false,
+      usePromotedIntent: false,
+    };
+  }
+
+  if (brandFamily === "honor" || brandFamily === "huawei") {
+    const hasNativeLive = sdkInt >= 36;
+    const brandName = brandFamily === "honor" ? "荣耀（MagicOS）" : "华为（HarmonyOS）";
+    return {
+      family: brandFamily,
+      label: brandName,
+      autostartPath:
+        "路径：系统设置 → 应用 → 应用启动管理 → 找到「广工课表」关闭自动管理，勾选「允许自启动 + 允许后台活动」。",
+      islandGroupTitle: hasNativeLive
+        ? `二、开启系统实时通知（${brandName}）`
+        : `二、横幅提醒说明（${brandName}）`,
+      islandTitle: hasNativeLive ? "开启实时通知权限" : "开启锁屏与顶部横幅通知",
+      islandTag: hasNativeLive ? "上岛必开" : "横幅必看",
+      islandDesc: hasNativeLive
+        ? "开启 Android 16 实时通知后，是否显示状态栏胶囊由系统 SystemUI 决定，未上岛时自动以高优先级横幅提醒。"
+        : "灵动胶囊 / 实况窗暂未向个人侧载课表开放，App 会以高优先级横幅 + 锁屏通知准时提醒。",
+      islandPath:
+        "路径：应用通知管理 → 课程与考试焦点提醒 → 打开「横幅」与「锁屏通知」。",
+      expectIsland: hasNativeLive ? "实时通知 / 横幅" : "高优先级横幅",
+      supportsIsland: hasNativeLive,
+      canDetectIsland: hasNativeLive,
+      usePromotedIntent: hasNativeLive,
+    };
+  }
+
+  const hasNativeLive = sdkInt >= 36;
+  return {
+    family: "standard",
+    label: hasNativeLive ? "Android 16 设备" : "当前 Android 设备",
+    autostartPath:
+      "路径：若系统有后台自启动限制，请在应用详情中放行；原生 Android 如无单独自启动项，直接点下方「我已开启」确认即可。",
+    islandGroupTitle: hasNativeLive ? "二、开启 Android 16 实时通知" : "二、本机提醒样式说明",
+    islandTitle: hasNativeLive ? "开启实时通知（Live Updates）" : "高优先级横幅提醒",
+    islandTag: hasNativeLive ? "上岛必开" : "无需开岛",
+    islandDesc: hasNativeLive
+      ? "开启 Android 16 公共实时通知权限后，可请求状态栏实时胶囊展示；是否显示由 SystemUI 决定。"
+      : "当前系统未提供原生实时通知接口，提醒会以标准高优先级通知栏与锁屏横幅展示，无需额外设置上岛。",
+    islandPath: hasNativeLive
+      ? "路径：点「去开启」直达系统实时通知授权页并允许「广工课表」。"
+      : "只需确保上方 4 项后台必开权限全部就绪即可准时收到提醒。",
+    expectIsland: hasNativeLive ? "实时通知胶囊" : "高优先级横幅",
+    supportsIsland: hasNativeLive,
+    canDetectIsland: hasNativeLive,
+    usePromotedIntent: hasNativeLive,
+  };
+}
+
+function buildPermissionChecklistModel(status) {
+  const isNative = Boolean(window.GDUTSchedule?.requestFocusStatus);
+  const brand = resolveBrandGuide(status);
+  const notificationsOk = Boolean(status?.notifications && status?.channelEnabled !== false);
+  const exactAlarmOk = status?.exactAlarmAllowed === true;
+  const batteryOk = status?.batteryUnrestricted === true;
+  const autostartOk = Boolean(state.permissionGuide.autostartConfirmed);
+
+  let islandOk = true;
+  if (brand.supportsIsland) {
+    if (brand.family === "xiaomi") {
+      islandOk = Boolean(status?.focusQuerySucceeded && status?.permission);
+    } else if (brand.canDetectIsland) {
+      islandOk = status?.promotedNotificationsAllowed === true;
+    } else {
+      islandOk = Boolean(state.permissionGuide.islandConfirmed);
+    }
+  }
+
+  const bgItems = [
+    {
+      key: "notifications",
+      title: "允许发送通知",
+      tag: "必开",
+      tagTone: "must",
+      ok: notificationsOk,
+      critical: !notificationsOk,
+      desc: notificationsOk
+        ? "已允许发送通知与课程提醒通道。"
+        : status?.notifications && status?.channelEnabled === false
+          ? "「课程与考试焦点提醒」通知通道被关闭，请在通知设置中重新开启。"
+          : "未开启通知时，课前、考试及明日课程提醒均无法弹出。",
+      path: "",
+      actionLabel: notificationsOk ? "已开启" : "去开启",
+      manualConfirm: false,
+    },
+    {
+      key: "exactAlarm",
+      title: "允许精确闹钟提醒",
+      tag: "必开",
+      tagTone: "must",
+      ok: exactAlarmOk,
+      critical: false,
+      desc: exactAlarmOk
+        ? "已授权准点唤醒，课前倒计时可按分钟精确触发。"
+        : "未开启时系统会把闹钟延迟合并 5–15 分钟，容易错过上课时间。",
+      path: "",
+      actionLabel: exactAlarmOk ? "已开启" : "去开启",
+      manualConfirm: false,
+    },
+    {
+      key: "battery",
+      title: "后台电池无限制（忽略省电优化）",
+      tag: "必开",
+      tagTone: "must",
+      ok: batteryOk,
+      critical: false,
+      desc: batteryOk
+        ? "已加入电池白名单，锁屏息屏待机期间不会被系统冻结。"
+        : "受电池优化限制，待机一段时间后系统会拦截后台定时唤醒。",
+      path: "",
+      actionLabel: batteryOk ? "已开启" : "一键放行",
+      manualConfirm: false,
+    },
+    {
+      key: "autostart",
+      title: "允许后台自启动（防划掉 / 重启）",
+      tag: "必开",
+      tagTone: "must",
+      ok: autostartOk,
+      critical: false,
+      desc: autostartOk
+        ? "已确认开启自启动；划掉多任务卡片或重启手机后仍会自动恢复提醒。"
+        : "未开启时，划掉后台或重启手机后系统会拦截闹钟；系统无法自动检测，去开启后请点下方确认。",
+      path: brand.autostartPath,
+      actionLabel: autostartOk ? "已确认" : "去开启",
+      manualConfirm: true,
+    },
+  ];
+
+  const islandItem = {
+    key: "island",
+    title: brand.islandTitle,
+    tag: brand.islandTag,
+    tagTone: brand.supportsIsland ? "warn" : "neutral",
+    ok: islandOk,
+    infoOnly: !brand.supportsIsland,
+    critical: false,
+    desc: brand.islandDesc,
+    path: brand.islandPath,
+    actionLabel: !brand.supportsIsland
+      ? "查看通知"
+      : islandOk
+        ? brand.canDetectIsland
+          ? "已开启"
+          : "已确认"
+        : "去开启",
+    manualConfirm: brand.supportsIsland && !brand.canDetectIsland,
+  };
+
+  let level = "ok";
+  let pill = "全部就绪";
+  let bannerTitle = "";
+  let bannerSub = "";
+
+  if (!isNative) {
+    level = "neutral";
+    pill = status?.conclusionLabel || "浏览器预览";
+  } else if (!notificationsOk) {
+    level = "err";
+    pill = "无法推送";
+    bannerTitle = "通知权限未开启，所有提醒均不会弹出";
+    bannerSub = "请先允许「广工课表」发送通知。";
+  } else {
+    const missing = [];
+    if (!exactAlarmOk) missing.push("精确闹钟");
+    if (!batteryOk) missing.push("电池无限制");
+    if (!autostartOk) missing.push("后台自启动");
+    if (missing.length > 0) {
+      level = "warn";
+      pill = "后台可能漏推";
+      bannerTitle = `还差 ${missing.join("、")}，不打开 App 可能收不到提醒`;
+      bannerSub = "4 项后台必开权限全部放行后即可稳定静默推送。";
+    } else if (brand.supportsIsland && brand.canDetectIsland && !islandOk) {
+      level = "warn";
+      pill = "仅普通横幅";
+      bannerTitle = `4 项后台已全开，但${brand.family === "coloros" ? "流体云 / 实时通知" : brand.family === "xiaomi" ? "焦点通知" : "实时通知"}未开启`;
+      bannerSub = "当前会退回普通通知栏提醒，开启后即可顶部上岛。";
+    } else if (brand.supportsIsland && !brand.canDetectIsland && !islandOk) {
+      level = "warn";
+      pill = "待确认上岛";
+      bannerTitle = "4 项后台已全开，建议再确认一次原子通知开关";
+      bannerSub = "点击查看 OriginOS 原子通知路径并确认。";
+    }
+  }
+
+  const pendingItems = [...bgItems, islandItem].filter(
+    (item) => !item.infoOnly && !item.ok,
+  );
+  const expectLabel =
+    brand.supportsIsland && (!brand.canDetectIsland || islandOk)
+      ? brand.expectIsland
+      : "高优先级横幅";
+
+  return {
+    isNative,
+    brand,
+    bgItems,
+    islandItem,
+    pendingItems,
+    level,
+    pill,
+    bannerTitle,
+    bannerSub,
+    expectLabel,
+  };
+}
+
+function renderPermissionItemHtml(item, { compact = false } = {}) {
+  const iconClass = item.infoOnly
+    ? "is-info"
+    : item.ok
+      ? "is-ok"
+      : item.critical
+        ? "is-err"
+        : "is-warn";
+  const iconText = item.infoOnly ? "i" : item.ok ? "✓" : "!";
+  const cardClass = item.infoOnly || item.ok
+    ? ""
+    : item.critical
+      ? " is-critical"
+      : " is-pending";
+  const tagClass =
+    item.tagTone === "must"
+      ? "is-must"
+      : item.tagTone === "warn"
+        ? "is-warn"
+        : "is-neutral";
+  const btnClass = item.ok && !item.infoOnly ? "perm-action-btn is-done" : "perm-action-btn";
+  const pathHtml =
+    !compact && item.path
+      ? `<div class="perm-path-box">${escapeHtml(item.path)}</div>`
+      : "";
+  const confirmHtml =
+    item.manualConfirm && !item.ok
+      ? `<div class="perm-confirm-row">
+          <button class="text-button perm-confirm-btn" type="button" data-perm-confirm="${escapeHtml(item.key)}">
+            我已在系统里开启 → 标记完成
+          </button>
+        </div>`
+      : item.manualConfirm && item.ok
+        ? `<div class="perm-confirm-row">
+            <button class="text-button perm-confirm-btn is-muted" type="button" data-perm-reset="${escapeHtml(item.key)}">
+              重新设为待确认
+            </button>
+          </div>`
+        : "";
+
+  return `<div class="perm-item${cardClass}">
+    <div class="perm-item-top">
+      <div class="perm-item-main">
+        <span class="perm-state-dot ${iconClass}" aria-hidden="true">${iconText}</span>
+        <div class="perm-item-copy">
+          <div class="perm-item-title-row">
+            <strong>${escapeHtml(item.title)}</strong>
+            ${item.tag ? `<span class="perm-mini-tag ${tagClass}">${escapeHtml(item.tag)}</span>` : ""}
+          </div>
+          <p>${escapeHtml(item.desc)}</p>
+        </div>
+      </div>
+      <button class="${btnClass}" type="button" data-perm-action="${escapeHtml(item.key)}">
+        ${escapeHtml(item.actionLabel)}
+      </button>
+    </div>
+    ${pathHtml}
+    ${confirmHtml}
+  </div>`;
+}
+
+function renderPermissionGuideUi(status) {
+  const model = buildPermissionChecklistModel(status);
+
+  if (elements.focusSupport) {
+    elements.focusSupport.classList.toggle("ready", model.level === "ok");
+    elements.focusSupport.classList.toggle("is-warn", model.level === "warn");
+    elements.focusSupport.classList.toggle("is-error", model.level === "err");
+    elements.focusSupport.textContent = model.pill;
+  }
+
+  if (elements.minePermissionBanner) {
+    const showBanner = Boolean(model.isNative && model.bannerTitle);
+    elements.minePermissionBanner.classList.toggle("hidden", !showBanner);
+    elements.minePermissionBanner.classList.toggle("is-error", model.level === "err");
+    if (showBanner) {
+      elements.minePermissionBannerTitle.textContent = model.bannerTitle;
+      elements.minePermissionBannerSub.textContent = model.bannerSub;
+    }
+  }
+
+  if (elements.focusBgProgress && elements.focusBgChecklist) {
+    const doneCount = model.bgItems.filter((item) => item.ok).length;
+    elements.focusBgProgress.textContent = `${doneCount} / ${model.bgItems.length} 已就绪`;
+    elements.focusBgChecklist.innerHTML = model.bgItems
+      .map((item) => renderPermissionItemHtml(item))
+      .join("");
+  }
+
+  if (elements.focusIslandGroupTitle) {
+    elements.focusIslandGroupTitle.textContent = model.brand.islandGroupTitle;
+  }
+  if (elements.focusIslandProgress && elements.focusIslandChecklist) {
+    elements.focusIslandProgress.textContent = model.islandItem.infoOnly
+      ? "已适配"
+      : model.islandItem.ok
+        ? "已就绪"
+        : "待开启";
+    elements.focusIslandChecklist.innerHTML = renderPermissionItemHtml(model.islandItem);
+  }
+
+  if (elements.focusTestExpect) {
+    elements.focusTestExpect.textContent = model.expectLabel;
+  }
+
+  renderPermissionGuideDialogContent(model);
+}
+
+function renderPermissionGuideDialogContent(model) {
+  if (!elements.permissionGuideList) return;
+  if (elements.permissionGuideNote) {
+    elements.permissionGuideNote.textContent = `已按你的 ${model.brand.label} 匹配对应系统开关；去系统开启后返回本页会自动刷新状态。`;
+  }
+  if (model.pendingItems.length === 0) {
+    elements.permissionGuideSubtitle.textContent =
+      "所有推荐权限均已开启，现在可以安心在后台接收课前与考试提醒。";
+    elements.permissionGuideList.innerHTML = `<div class="perm-all-done">
+      <strong>全部配置已完成</strong>
+      <p>不打开 App、锁屏或重启手机后也会按时弹出提醒。</p>
+    </div>`;
+    if (elements.permissionGuideLater) {
+      elements.permissionGuideLater.classList.add("hidden");
+    }
+    if (elements.permissionGuideDone) {
+      elements.permissionGuideDone.textContent = "开始使用";
+    }
+    return;
+  }
+
+  elements.permissionGuideSubtitle.textContent = `检测到本机还有 ${model.pendingItems.length} 项权限待完成，配好后不打开 App 也能稳收提醒。`;
+  elements.permissionGuideList.innerHTML = model.pendingItems
+    .map((item) => renderPermissionItemHtml(item, { compact: false }))
+    .join("");
+  if (elements.permissionGuideLater) {
+    elements.permissionGuideLater.classList.remove("hidden");
+  }
+  if (elements.permissionGuideDone) {
+    elements.permissionGuideDone.textContent = "我已了解，开始使用";
+  }
+}
+
+function openPermissionGuideDialog() {
+  if (!elements.permissionGuideDialog) return;
+  if (state.focusStatus) {
+    renderPermissionGuideDialogContent(buildPermissionChecklistModel(state.focusStatus));
+  }
+  openDialog(elements.permissionGuideDialog);
+  refreshFocusStatus();
+}
+
+function maybePromptFirstSyncPermissionGuide() {
+  if (!window.GDUTSchedule?.requestFocusStatus) return;
+  if (state.permissionGuide.firstSyncPrompted) return;
+  if (!state.courses.length) return;
+  refreshFocusStatus({
+    onReady(status) {
+      if (state.permissionGuide.firstSyncPrompted) return;
+      state.permissionGuide.firstSyncPrompted = true;
+      savePermissionGuideState();
+      const model = buildPermissionChecklistModel(status);
+      if (model.pendingItems.length === 0) return;
+      if (document.querySelector(".dialog-backdrop:not(.hidden)")) return;
+      openDialog(elements.permissionGuideDialog);
+    },
+  });
+}
+
+function triggerPermissionAction(key) {
+  const api = window.GDUTSchedule;
+  if (!api) {
+    toast("系统权限设置仅在 Android App 内生效");
+    return;
+  }
+  try {
+    let opened = false;
+    if (key === "notifications") {
+      opened = Boolean(
+        api.requestNotificationPermission
+          ? api.requestNotificationPermission()
+          : api.openFocusSettings?.(),
+      );
+      if (opened) state.pendingPermissionReturn = true;
+      toast(opened ? "请在系统页面允许「广工课表」发送通知" : "无法打开系统通知设置");
+      return;
+    }
+    if (key === "exactAlarm") {
+      opened = Boolean(api.openExactAlarmSettings?.());
+      if (opened) state.pendingPermissionReturn = true;
+      toast(opened ? "请在系统页面允许「闹钟和提醒」" : "无法打开精确提醒设置");
+      return;
+    }
+    if (key === "battery") {
+      opened = Boolean(api.openBatterySettings?.());
+      if (opened) state.pendingPermissionReturn = true;
+      toast(opened ? "请在弹窗或设置中选择「允许 / 不受限制」" : "无法打开电池设置");
+      return;
+    }
+    if (key === "autostart") {
+      opened = Boolean(api.openBackgroundSettings?.());
+      if (opened) state.pendingPermissionReturn = true;
+      toast(opened ? "开启「允许自启动」后返回本页点「标记完成」" : "无法打开自启动设置");
+      return;
+    }
+    if (key === "island") {
+      const model = buildPermissionChecklistModel(state.focusStatus);
+      opened = Boolean(
+        model.brand.usePromotedIntent && api.openPromotedNotificationSettings
+          ? api.openPromotedNotificationSettings()
+          : api.openFocusSettings?.(),
+      );
+      if (opened) state.pendingPermissionReturn = true;
+      toast(
+        opened
+          ? model.brand.family === "coloros"
+            ? "请开启「流体云 / 实时通知」开关"
+            : model.brand.family === "xiaomi"
+              ? "请开启「焦点通知」开关"
+              : "已打开系统通知设置"
+          : "无法打开系统通知设置",
+      );
+    }
+  } catch {
+    state.pendingPermissionReturn = false;
+    toast("无法打开对应系统设置页面");
+  }
+}
+
+function handlePermissionChecklistClick(event) {
+  const actionBtn = event.target.closest("[data-perm-action]");
+  if (actionBtn) {
+    triggerPermissionAction(actionBtn.dataset.permAction);
+    return;
+  }
+  const confirmBtn = event.target.closest("[data-perm-confirm]");
+  if (confirmBtn) {
+    const key = confirmBtn.dataset.permConfirm;
+    if (key === "autostart") state.permissionGuide.autostartConfirmed = true;
+    if (key === "island") state.permissionGuide.islandConfirmed = true;
+    savePermissionGuideState();
+    if (state.focusStatus) renderPermissionGuideUi(state.focusStatus);
+    toast("已标记开启；可用下方「发送测试提醒」检查效果");
+    return;
+  }
+  const resetBtn = event.target.closest("[data-perm-reset]");
+  if (resetBtn) {
+    const key = resetBtn.dataset.permReset;
+    if (key === "autostart") state.permissionGuide.autostartConfirmed = false;
+    if (key === "island") state.permissionGuide.islandConfirmed = false;
+    savePermissionGuideState();
+    if (state.focusStatus) renderPermissionGuideUi(state.focusStatus);
+  }
+}
+
+const FOCUS_SCENE_META = {
+  course: { buttonLabel: "发送课前测试" },
+  exam: { buttonLabel: "发送考试测试" },
+  tomorrow: { buttonLabel: "发送明日测试" },
+};
+
+function setFocusTestScene(scene) {
+  const next = FOCUS_SCENE_META[scene] ? scene : "course";
+  state.focusTestScene = next;
+  if (elements.focusSceneControl) {
+    for (const btn of elements.focusSceneControl.querySelectorAll("[data-focus-scene]")) {
+      const selected = btn.dataset.focusScene === next;
+      btn.classList.toggle("is-selected", selected);
+      btn.setAttribute("aria-selected", selected ? "true" : "false");
+    }
+  }
+  if (elements.focusTest) {
+    elements.focusTest.textContent = FOCUS_SCENE_META[next].buttonLabel;
+  }
+}
+
 function renderFocusStatus(status) {
   if (!status) return;
   state.focusStatus = status;
-  const ready = Boolean(status.ready);
   const vendorMode = status.vendorMode || "standard";
   const xiaomi = vendorMode === "xiaomi";
-  elements.focusSupport.classList.toggle("ready", ready);
-  elements.focusSupport.textContent =
-    status.conclusionLabel || (ready ? "系统条件通过，等待上岛确认" : "尚未就绪");
+  const fallbackConclusion = status.conclusionLabel || "";
+
+  renderPermissionGuideUi(status);
 
   elements.focusAppVersion.textContent = status.appVersion || "未知版本";
 
@@ -735,40 +1398,66 @@ function renderFocusStatus(status) {
         nextEventLabels[status.nextEvent.kind] || "提醒"
       } · ${status.nextEvent.content}`
     : "没有尚未结束的课程、考试或次日课程提醒";
-  elements.focusNotice.textContent = status.notice || "";
+  elements.focusNotice.textContent = status.notice || fallbackConclusion;
 }
 
-function refreshFocusStatus() {
+let focusRequestSeq = 0;
+
+function refreshFocusStatus({ onReady } = {}) {
   const api = window.GDUTSchedule;
   if (!api?.requestFocusStatus) {
-    renderFocusStatus({
+    const previewStatus = {
       supported: false,
       ready: false,
+      vendorMode: "standard",
+      brandFamily: "standard",
       conclusionLabel: "浏览器预览环境",
       protocol: 0,
       permission: false,
+      notifications: false,
+      channelEnabled: true,
+      exactAlarmAllowed: false,
+      batteryUnrestricted: false,
       islandFeature: null,
       islandQuerySucceeded: false,
       focusQuerySucceeded: false,
       appVersion: "浏览器预览",
       nextEvent: null,
       notice: "厂商灵动岛/实时通知适配仅在 Android App 内生效。",
-    });
+    };
+    renderFocusStatus(previewStatus);
+    onReady?.(previewStatus);
     return;
   }
 
-  const requestId = `focus-${Date.now()}`;
+  focusRequestSeq = (focusRequestSeq + 1) % 1000;
+  const requestId = `focus-${Date.now()}${String(focusRequestSeq).padStart(3, "0")}`;
   let timeoutId = null;
   const listener = (event) => {
     if (event.detail?.requestId !== requestId) return;
     clearTimeout(timeoutId);
     window.removeEventListener("gdut-focus-status", listener);
     renderFocusStatus(event.detail);
+    onReady?.(event.detail);
   };
   window.addEventListener("gdut-focus-status", listener);
   timeoutId = window.setTimeout(() => {
     window.removeEventListener("gdut-focus-status", listener);
-  }, 15_000);
+    if (!state.focusStatus) {
+      renderFocusStatus({
+        supported: false,
+        ready: false,
+        vendorMode: "standard",
+        brandFamily: "standard",
+        conclusionLabel: "状态读取超时",
+        notifications: false,
+        channelEnabled: false,
+        exactAlarmAllowed: false,
+        batteryUnrestricted: false,
+        notice: "读取系统权限状态超时，请切换页面或重新打开 App 重试。",
+      });
+    }
+  }, 10_000);
   try {
     api.requestFocusStatus(requestId);
   } catch {
@@ -795,7 +1484,9 @@ function renderAccount() {
     !hasData &&
     !state.exams.length &&
     !state.grades.length &&
-    !state.customCourseRules.length;
+    !state.tasks.length &&
+    !state.customCourseRules.length &&
+    state.backgroundSettings?.type === "default";
   elements.mineError.textContent = state.error;
 }
 
@@ -938,7 +1629,11 @@ function refreshScheduleTemporalStyles() {
   }
   for (const block of elements.timetableGrid.querySelectorAll(".exam-block")) {
     const endAt = Number(block.dataset.endAt);
-    const ended = Number.isFinite(endAt) && endAt > 0 && endAt <= now.getTime();
+    const examDate = block.dataset.examDate || "";
+    const ended =
+      Number.isFinite(endAt) && endAt > 0
+        ? endAt <= now.getTime()
+        : Boolean(examDate && examDate < todayKey);
     block.classList.toggle("is-past", ended);
   }
 }
@@ -998,7 +1693,7 @@ function examBlockMarkup(exam, range, examIndex, options = {}) {
     exam.time || "时间待定",
     exam.location || "地点待定",
   ].join("，");
-  return `<article class="course-block exam-block${periodCount <= 1 ? " compact" : ""}${countdown.ended ? " is-past" : ""}${exam.source === "custom" ? " custom-exam" : ""}${stackMeta.className}" data-course-order="${Math.min(examIndex, 8)}" data-exam-id="${escapeHtml(exam.id)}" data-start-period="${range.startPeriod}" data-end-period="${range.endPeriod}" data-period-count="${periodCount}" data-end-at="${Number(exam.endAt) || 0}" role="button"${stackMeta.attrs || ' tabindex="0"'} aria-label="${escapeHtml(label)}">
+  return `<article class="course-block exam-block${periodCount <= 1 ? " compact" : ""}${countdown.ended ? " is-past" : ""}${exam.source === "custom" ? " custom-exam" : ""}${stackMeta.className}" data-course-order="${Math.min(examIndex, 8)}" data-exam-id="${escapeHtml(exam.id)}" data-exam-date="${escapeHtml(exam.date || "")}" data-start-period="${range.startPeriod}" data-end-period="${range.endPeriod}" data-period-count="${periodCount}" data-end-at="${Number(exam.endAt) || 0}" role="button"${stackMeta.attrs || ' tabindex="0"'} aria-label="${escapeHtml(label)}">
     <span class="exam-block-label stack-kind-badge">考试</span>
     <strong>${escapeHtml(exam.course)}</strong>
     <span class="exam-block-time">${escapeHtml(exam.time || "时间待定")}</span>
@@ -1028,6 +1723,9 @@ function setTimetableStackFront(stack, requestedIndex) {
 
   const frontCard = cards[frontIndex];
   const periodCount = Math.max(Number(frontCard.dataset.periodCount) || 1, 1);
+  const stackStart = Number(stack.dataset.stackStartPeriod) || 1;
+  const frontStart = Number(frontCard.dataset.startPeriod) || stackStart;
+  stack.style.top = `${Math.max(0, frontStart - stackStart) * 54 + 2}px`;
   stack.style.setProperty("--stack-height", `${periodCount * 54 - 6}px`);
   stack.dataset.frontIndex = String(frontIndex);
   stack.dataset.frontKind = frontCard.dataset.stackKind || "";
@@ -1262,7 +1960,13 @@ function renderTodayBanner(hasData) {
     badgeClass += " is-done";
     badgeText = "今日已完成";
     summaryText = `今天 ${items.length} 项安排已全部结束`;
-    countText = nextTomorrowPeek(now).startsWith("明天 ") ? "明天有课" : "";
+    const peek = nextTomorrowPeek(now);
+    countText =
+      peek.startsWith("明天 ") || peek.startsWith("明天共 ")
+        ? "明天有课"
+        : peek.startsWith("明天考试")
+          ? "明天有考"
+          : "";
   }
 
   const chips = items
@@ -1326,22 +2030,56 @@ function renderTimetableGrid(weekCourses, days, examsByDate = new Map(), { colla
       (course) => course.weekday === weekday,
     );
     const dayExamEntries = examGridEntries(examsByDate.get(dayInfo.dateKey) || []);
+    const dayItems = [
+      ...dayExamEntries.map((entry) => ({
+        kind: "exam",
+        startPeriod: entry.range.startPeriod,
+        endPeriod: entry.range.endPeriod,
+        entry,
+      })),
+      ...dayCourses.map((course) => ({
+        kind: "course",
+        startPeriod: Number(course.startPeriod),
+        endPeriod: Number(course.endPeriod),
+        course,
+      })),
+    ].sort(
+      (left, right) =>
+        left.startPeriod - right.startPeriod ||
+        (left.kind === right.kind ? 0 : left.kind === "exam" ? -1 : 1) ||
+        left.endPeriod - right.endPeriod,
+    );
+    const groupsByStart = new Map();
+    let currentGroup = null;
+    for (const item of dayItems) {
+      if (!currentGroup || item.startPeriod > currentGroup.maxEnd) {
+        currentGroup = {
+          minStart: item.startPeriod,
+          maxEnd: item.endPeriod,
+          exams: [],
+          courses: [],
+        };
+        groupsByStart.set(item.startPeriod, currentGroup);
+      } else {
+        currentGroup.maxEnd = Math.max(currentGroup.maxEnd, item.endPeriod);
+      }
+      if (item.kind === "exam") currentGroup.exams.push(item.entry);
+      else currentGroup.courses.push(item.course);
+    }
     dayColumns += `<div class="day-column${dayInfo.isToday ? " is-today" : ""}" data-date-key="${dayInfo.dateKey}">`;
     for (const { period } of PERIOD_TIMES) {
       const coveringCourses = dayCourses.filter(
         (item) => item.startPeriod <= period && item.endPeriod >= period,
       );
-      const startingCourses = coveringCourses.filter(
-        (item) => item.startPeriod === period,
-      );
+      const group = groupsByStart.get(period) || null;
+      const startingExams = group ? group.exams : [];
+      const startingCourses = group ? group.courses : [];
       const hasCourse = coveringCourses.length > 0;
-      const startsHere = startingCourses.length > 0;
+      const startsHere = dayCourses.some((item) => item.startPeriod === period);
+      const hasExamHere = dayExamEntries.some(({ range }) => range.startPeriod === period);
       const covered = hasCourse && !startsHere;
-      const startingExams = dayExamEntries.filter(
-        ({ range }) => range.startPeriod === period,
-      );
       const stackSize = startingExams.length + startingCourses.length;
-      dayColumns += `<div class="grid-cell${hasCourse ? " has-course" : ""}${startsHere ? " course-start" : ""}${covered ? " covered" : ""}${startingExams.length ? " has-exam" : ""}" data-day="${dayInfo.day}" data-period="${period}">`;
+      dayColumns += `<div class="grid-cell${hasCourse ? " has-course" : ""}${startsHere ? " course-start" : ""}${covered ? " covered" : ""}${hasExamHere ? " has-exam" : ""}" data-day="${dayInfo.day}" data-period="${period}">`;
       if (stackSize >= 2) {
         const firstIsExam = startingExams.length > 0;
         const firstLabel = firstIsExam
@@ -1351,7 +2089,7 @@ function renderTimetableGrid(weekCourses, days, examsByDate = new Map(), { colla
           ...startingExams.map(({ exam }) => `考试 ${exam.course}`),
           ...startingCourses.map((item) => `课程 ${item.name}`),
         ].join("、");
-        dayColumns += `<div class="block-stack" data-stack-key="${dayInfo.dateKey}-${period}" data-stack-size="${stackSize}" data-front-index="0" data-front-kind="${firstIsExam ? "exam" : "course"}" role="group" aria-label="${escapeHtml(`重叠安排，当前显示${firstLabel}`)}" title="${escapeHtml(stackName)}">`;
+        dayColumns += `<div class="block-stack" data-stack-key="${dayInfo.dateKey}-${period}" data-stack-start-period="${period}" data-stack-size="${stackSize}" data-front-index="0" data-front-kind="${firstIsExam ? "exam" : "course"}" role="group" aria-label="${escapeHtml(`重叠安排，当前显示${firstLabel}`)}" title="${escapeHtml(stackName)}">`;
         startingExams.forEach((entry, stackIndex) => {
           dayColumns += examBlockMarkup(entry.exam, entry.range, entry.index, {
             stackIndex,
@@ -1369,7 +2107,7 @@ function renderTimetableGrid(weekCourses, days, examsByDate = new Map(), { colla
         dayColumns += `<div class="stack-controls" role="group" aria-label="切换重叠安排">
           <button data-stack-direction="cycle" type="button" aria-label="切换重叠卡片">↻</button>
         </div></div>`;
-      } else if (startsHere) {
+      } else if (startingCourses.length === 1) {
         const courseItem = startingCourses[0];
         const courseIndex = (weekCourses || []).indexOf(courseItem);
         dayColumns += courseBlockMarkup(courseItem, courseIndex, {
@@ -1531,8 +2269,10 @@ function render() {
     elements.scheduleState.classList.remove("hidden");
     renderEmptyGrid(days, examsByDate, { collapseWeekend: false });
   } else {
+    const realCurrentWeek =
+      academicWeekForDate(new Date(), state.anchor) ?? state.anchor?.week;
     const weekPrefix =
-      state.selectedWeek === state.anchor?.week
+      state.selectedWeek === realCurrentWeek
         ? "当前周"
         : `第 ${state.selectedWeek} 周`;
     elements.scheduleState.textContent = [
@@ -1570,17 +2310,66 @@ function render() {
 }
 
 
+function clearStaleSemesterExams() {
+  loadExamState();
+  state.officialExams = [];
+  state.exams = mergeExamLists([], state.customExams);
+  state.examFetchedAt = null;
+  state.examHasSynced = false;
+  state.examError = "";
+  state.expandedExamIds.clear();
+  saveExamState();
+  renderExams();
+  updateScheduleSubTabBadges();
+}
+
 function consumeApiPayload(payload, { preserveView = false } = {}) {
   const [records, calendarRows, anchorMetadata] = payload;
   const courses = normalizeCourses(records || []);
-  if (!courses.length) throw new Error("接口没有返回任何课程。");
+  const semesterChanged = Boolean(state.semester && state.semester !== SEMESTER);
+  if (!courses.length) {
+    if (semesterChanged) {
+      state.semester = SEMESTER;
+      state.schoolCourses = [];
+      state.hiddenSchoolCourses = [];
+      state.anchor = null;
+      state.selectedWeek = null;
+      state.fetchedAt = Date.now();
+      state.authenticated = true;
+      state.hasSynced = state.customCourseRules.length > 0;
+      state.error = "";
+      state.pendingRestoreHidden = [];
+      clearStaleSemesterExams();
+      saveState();
+      render();
+      if (!preserveView) setView("schedule");
+      toast("新学期暂无排课，已清空旧学期课表");
+      return;
+    }
+    throw new Error("接口没有返回任何课程。");
+  }
 
   const anchoredWeek =
     Number(anchorMetadata?.week ?? anchorMetadata?.zc ?? anchorMetadata) || null;
-  const selectedWeek = anchoredWeek || null;
+  const calendarWeek =
+    Number((calendarRows || []).find((row) => Number(row?.zc))?.zc) || null;
   const monday = getWeekAnchor(calendarRows || []);
+  const inferredWeek =
+    anchoredWeek ||
+    calendarWeek ||
+    (monday
+      ? detectCurrentWeek(courses, monday, {
+          week: 1,
+          monday: SEMESTER_START_MONDAY,
+        })
+      : null);
+  if (semesterChanged) {
+    state.hiddenSchoolCourses = [];
+    clearStaleSemesterExams();
+  }
+  state.semester = SEMESTER;
   state.schoolCourses = courses;
-  state.anchor = monday && selectedWeek ? { week: selectedWeek, monday } : null;
+  state.anchor = monday && inferredWeek ? { week: inferredWeek, monday } : null;
   ensureCourseAnchor();
   refreshCourseOccurrences();
   const hiddenReconcile = reconcileHiddenSchoolCourses();
@@ -1609,7 +2398,7 @@ function consumeApiText(text, options) {
 function consumeBridgeResponse(text, options) {
   const envelope = JSON.parse(text);
   const merged = mergeSemesterWithWeek(envelope.full, envelope.calendar);
-  const week = Number(envelope.week) || merged.week || 9;
+  const week = Number(envelope.week) || merged.week || fallbackCourseAnchor().week;
   return consumeApiPayload([merged.records, merged.calendarRows, week], options);
 }
 
@@ -1725,42 +2514,6 @@ async function syncExams({ silent = false } = {}) {
   }
 }
 
-async function maybeSyncExams() {
-  if (
-    state.view !== "exams" ||
-    state.examSyncing ||
-    state.examError ||
-    !window.GDUTSchedule?.fetchExams
-  ) {
-    return;
-  }
-  const connected =
-    state.authenticated || state.examAuthenticated || state.courses.length > 0;
-  const stale =
-    !state.examHasSynced ||
-    !state.examFetchedAt ||
-    Date.now() - Number(state.examFetchedAt) > EXAM_AUTO_REFRESH_MS;
-  if (connected && stale) {
-    await syncExams({ silent: true });
-  }
-}
-
-async function refreshExamRemindersOnLaunch() {
-  if (state.examSyncing || !window.GDUTSchedule?.fetchExams) return;
-  const connected =
-    state.authenticated || state.examAuthenticated || state.courses.length > 0;
-  if (!connected) return;
-  const stale =
-    !state.examHasSynced ||
-    !state.examFetchedAt ||
-    Date.now() - Number(state.examFetchedAt) > EXAM_AUTO_REFRESH_MS;
-  if (stale) {
-    await syncExams({ silent: true });
-  } else {
-    syncFocusSchedule();
-  }
-}
-
 function requestGradesViaBridge() {
   const api = window.GDUTSchedule;
   if (!api?.fetchGrades) return null;
@@ -1833,29 +2586,6 @@ async function syncGrades({ silent = false } = {}) {
   } finally {
     state.gradeSyncing = false;
     renderGrades();
-  }
-}
-
-async function maybeSyncGrades() {
-  if (
-    state.view !== "grades" ||
-    state.gradeSyncing ||
-    state.gradeError ||
-    !window.GDUTSchedule?.fetchGrades
-  ) {
-    return;
-  }
-  const connected =
-    state.authenticated ||
-    state.gradeAuthenticated ||
-    state.exams.length > 0 ||
-    state.courses.length > 0;
-  const stale =
-    !state.gradeHasSynced ||
-    !state.gradeFetchedAt ||
-    Date.now() - Number(state.gradeFetchedAt) > GRADE_AUTO_REFRESH_MS;
-  if (connected && stale) {
-    await syncGrades({ silent: true });
   }
 }
 
@@ -1946,12 +2676,19 @@ async function login() {
       const loginEpoch = state.dataEpoch;
       // Campus APIs are independent after authentication. Start them together
       // so the schedule no longer waits for exams or grades to finish first.
+      state.syncing = true;
       const schedulePromise = fetchFromWebView();
       const examPromise = syncExams({ silent: true });
       const gradePromise = syncGrades({ silent: true });
-      await schedulePromise;
+      try {
+        await schedulePromise;
+      } finally {
+        state.syncing = false;
+        finishLoading();
+      }
       if (destination === "exams") setView("exams");
       if (destination === "grades") setView("grades");
+      maybePromptFirstSyncPermissionGuide();
       Promise.allSettled([examPromise, gradePromise]).then(() => {
         if (loginEpoch !== state.dataEpoch) return;
         const addedExams = hadPreviousExamSync
@@ -2017,7 +2754,7 @@ function openSyncUpdateDialog({ exams = [], grades = [] } = {}) {
     const items = visible
       .map((exam) => {
         const meta = [exam.date, exam.time, exam.location].filter(Boolean).join(" · ");
-        const badge = exam.countdownLabel || exam.date || "新安排";
+        const badge = examCountdown(exam, new Date()).label || exam.date || "新安排";
         return `<div class="sync-update-item">
           <div class="sync-update-item-main">
             <div class="sync-update-item-name">${escapeHtml(exam.course || "未命名考试")}</div>
@@ -2064,6 +2801,10 @@ function openSyncUpdateDialog({ exams = [], grades = [] } = {}) {
   elements.syncUpdateBody.innerHTML = sections.join("");
   elements.syncUpdateGoExams.classList.toggle("hidden", !hasExams);
   elements.syncUpdateGoGrades.classList.toggle("hidden", !hasGrades);
+  const stacked = [
+    ...document.querySelectorAll(".dialog-backdrop:not(.hidden)"),
+  ].some((dialog) => dialog !== elements.syncUpdateDialog);
+  elements.syncUpdateDialog.classList.toggle("is-stacked", stacked);
   openDialog(elements.syncUpdateDialog);
 }
 
@@ -2072,12 +2813,18 @@ async function sync() {
   state.syncing = true;
   try {
     showLoading("正在同步学校课表…");
-    setView("schedule");
     await fetchFromWebView();
     toast("课表已更新");
   } catch (error) {
-    showError(error.message || String(error), "同步失败");
-    setView("mine");
+    const message = error.message || String(error);
+    if (state.courses.length > 0) {
+      state.error = message;
+      renderAccount();
+      toast(message);
+    } else {
+      showError(message, "同步失败");
+      setView("mine");
+    }
   } finally {
     state.syncing = false;
     finishLoading();
@@ -2094,30 +2841,6 @@ async function refreshCurrentView() {
     return;
   }
   await sync();
-}
-
-async function refreshStaleSchedule() {
-  if (
-    !state.autoRefreshPending ||
-    !state.schoolCourses.length ||
-    state.syncing ||
-    !window.GDUTSchedule?.fetchTimetable
-  ) {
-    return;
-  }
-
-  state.autoRefreshPending = false;
-  state.syncing = true;
-  try {
-    showLoading("正在按学校当前周校准课表…");
-    await fetchFromWebView({ preserveView: true });
-    toast("课表已校准到学校当前周");
-  } catch {
-    toast("自动校准失败，已继续显示本地课表");
-  } finally {
-    state.syncing = false;
-    finishLoading();
-  }
 }
 
 function changeWeek(delta) {
@@ -2183,6 +2906,7 @@ function handleImport() {
     closeDialog(elements.importDialog);
     elements.importTextarea.value = "";
     toast("导入成功，已保存到本机");
+    maybePromptFirstSyncPermissionGuide();
   } catch (error) {
     elements.importError.textContent = `无法解析：${error.message}`;
   }
@@ -2285,9 +3009,13 @@ window.addEventListener("popstate", () => {
 
 Object.assign(appActions, {
   ensureCourseAnchor,
+  fallbackCourseAnchor,
   isCoursePast,
   mondayForDisplayWeek,
+  normalizeCustomRule,
+  refreshCourseOccurrences,
   render,
+  renderAccount,
   saveExamState,
   saveState,
   setView,
@@ -2398,10 +3126,44 @@ elements.focusWeekStrip.addEventListener("click", (event) => {
   updateFocusWeekChip();
   persistSelection();
 });
+elements.focusSceneControl?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-focus-scene]");
+  if (!button) return;
+  setFocusTestScene(button.dataset.focusScene);
+});
 elements.focusTest.addEventListener("click", () => {
   const api = window.GDUTSchedule;
+  const scene = state.focusTestScene || "course";
+  if (scene === "exam") {
+    try {
+      const ok = api?.showExamFocusTest?.();
+      toast(
+        ok
+          ? "考试测试提醒已发出，请查看状态栏与通知栏"
+          : "当前环境无法发送考试测试提醒，请检查通知权限",
+      );
+      setTimeout(refreshFocusStatus, 350);
+    } catch {
+      toast("考试测试发送失败");
+    }
+    return;
+  }
+  if (scene === "tomorrow") {
+    try {
+      const ok = api?.showCourseDayFocusTest?.();
+      toast(
+        ok
+          ? "明日课程测试提醒已发出，请查看状态栏与通知栏"
+          : "当前环境无法发送明日课程测试提醒，请检查通知权限",
+      );
+      setTimeout(refreshFocusStatus, 350);
+    } catch {
+      toast("明日课程测试发送失败");
+    }
+    return;
+  }
   if (!api?.showFocusTest) {
-    toast("当前预览环境没有超级岛接口");
+    toast("当前预览环境没有原生提醒接口");
     return;
   }
   try {
@@ -2410,97 +3172,48 @@ elements.focusTest.addEventListener("click", () => {
     toast(
       ok
         ? status && !status.ready
-          ? `当前未满足上岛条件（${status.conclusionLabel || "权限未开放"}），测试会显示为普通通知`
-          : "测试通知已发出；请看上方“测试通知”状态与手机状态栏"
-        : "系统拒绝发送测试通知，请检查通知权限",
+          ? `当前未满足上岛条件（${status.conclusionLabel || "权限未开放"}），测试会显示为普通横幅`
+          : "课前测试提醒已发出，请查看状态栏与通知栏"
+        : "系统拒绝发送测试通知，请先开启通知权限",
     );
     setTimeout(refreshFocusStatus, 350);
   } catch {
     toast("测试通知发送失败");
   }
 });
-elements.focusExamTest.addEventListener("click", () => {
-  try {
-    const ok = window.GDUTSchedule?.showExamFocusTest?.();
-    toast(
-      ok
-        ? "考试岛测试已发送；缩小态应显示“明日有考试安排”"
-        : "当前环境无法发送考试岛测试",
-    );
-    setTimeout(refreshFocusStatus, 350);
-  } catch {
-    toast("考试岛测试发送失败");
-  }
-});
-elements.focusCourseDayTest.addEventListener("click", () => {
-  try {
-    const ok = window.GDUTSchedule?.showCourseDayFocusTest?.();
-    toast(
-      ok
-        ? "明日课程岛测试已发送；缩小态右侧应显示“明天有课程安排”"
-        : "当前环境无法发送明日课程岛测试",
-    );
-    setTimeout(refreshFocusStatus, 350);
-  } catch {
-    toast("明日课程岛测试发送失败");
-  }
-});
-elements.focusTestDelay.addEventListener("click", () => {
-  const api = window.GDUTSchedule;
-  if (!api?.scheduleFocusTest) {
-    toast("当前预览环境不支持模拟提醒");
-    return;
-  }
-  try {
-    const ok = api.scheduleFocusTest();
-    toast(ok ? "10 秒后会弹出模拟上课提醒" : "无法安排测试，请检查通知权限");
-  } catch {
-    toast("模拟提醒安排失败");
-  }
-});
 elements.focusCancel.addEventListener("click", () => {
   try {
     window.GDUTSchedule?.cancelFocusTest?.();
-    toast("测试焦点通知已收起");
+    toast("测试提醒已收起");
     setTimeout(refreshFocusStatus, 350);
   } catch {
     toast("无法收起测试通知");
   }
 });
-elements.focusOpenSettings.addEventListener("click", () => {
-  try {
-    const opened = window.GDUTSchedule?.openFocusSettings?.();
-    toast(opened ? "已打开本应用的系统通知设置" : "无法打开系统通知设置");
-  } catch {
-    toast("无法打开系统通知设置");
-  }
-});
-elements.focusBackgroundSettings.addEventListener("click", () => {
-  try {
-    const opened = window.GDUTSchedule?.openBackgroundSettings?.();
-    toast(opened ? "请在系统页面允许“自启动”" : "无法打开自启动设置");
-  } catch {
-    toast("无法打开自启动设置");
-  }
-});
-elements.focusExactSettings.addEventListener("click", () => {
-  try {
-    const opened = window.GDUTSchedule?.openExactAlarmSettings?.();
-    toast(opened ? "请在系统页面允许“闹钟和提醒”" : "无法打开精确提醒设置");
-  } catch {
-    toast("无法打开精确提醒设置");
-  }
-});
-elements.focusBatterySettings.addEventListener("click", () => {
-  try {
-    const opened = window.GDUTSchedule?.openBatterySettings?.();
-    toast(opened ? "请在系统页面选择“不限制”或“允许后台运行”" : "无法打开电池设置");
-  } catch {
-    toast("无法打开电池设置");
-  }
-});
+elements.focusBgChecklist?.addEventListener("click", handlePermissionChecklistClick);
+elements.focusIslandChecklist?.addEventListener("click", handlePermissionChecklistClick);
+elements.permissionGuideList?.addEventListener("click", handlePermissionChecklistClick);
+elements.minePermissionBannerAction?.addEventListener("click", openPermissionGuideDialog);
+$("#close-permission-guide")?.addEventListener("click", () =>
+  closeDialog(elements.permissionGuideDialog),
+);
+elements.permissionGuideLater?.addEventListener("click", () =>
+  closeDialog(elements.permissionGuideDialog),
+);
+elements.permissionGuideDone?.addEventListener("click", () =>
+  closeDialog(elements.permissionGuideDialog),
+);
+elements.focusOpenSettings?.addEventListener("click", () => triggerPermissionAction("notifications"));
+elements.focusBackgroundSettings?.addEventListener("click", () => triggerPermissionAction("autostart"));
+elements.focusExactSettings?.addEventListener("click", () => triggerPermissionAction("exactAlarm"));
+elements.focusBatterySettings?.addEventListener("click", () => triggerPermissionAction("battery"));
 window.addEventListener("focus", () => {
-  if (state.view === "mine") refreshFocusStatus();
+  if (
+    state.view === "mine" ||
+    !elements.permissionGuideDialog?.classList.contains("hidden")
+  ) {
+    refreshFocusStatus();
+  }
 });
 elements.timetableGrid.addEventListener("click", (event) => {
   const stackButton = event.target.closest("[data-stack-direction]");
@@ -2510,9 +3223,21 @@ elements.timetableGrid.addEventListener("click", (event) => {
     switchTimetableStack(stackButton.closest(".block-stack"));
     return;
   }
+  const examDayBadge = event.target.closest(".exam-day-badge");
+  if (examDayBadge) {
+    switchScheduleSubTab("exams");
+    setView("exams");
+    return;
+  }
   const taskHead = event.target.closest(".day-head.has-task");
   if (taskHead) {
     switchScheduleSubTab("tasks");
+    setView("exams");
+    return;
+  }
+  const examHead = event.target.closest(".day-head.has-exam");
+  if (examHead) {
+    switchScheduleSubTab("exams");
     setView("exams");
     return;
   }
@@ -2528,9 +3253,21 @@ elements.timetableGrid.addEventListener("click", (event) => {
 elements.timetableGrid.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" && event.key !== " ") return;
   if (event.target.closest("[data-stack-direction]")) return;
+  const examDayBadge = event.target.closest(".exam-day-badge");
+  if (examDayBadge) {
+    switchScheduleSubTab("exams");
+    setView("exams");
+    return;
+  }
   const taskHead = event.target.closest(".day-head.has-task");
   if (taskHead) {
     switchScheduleSubTab("tasks");
+    setView("exams");
+    return;
+  }
+  const examHead = event.target.closest(".day-head.has-exam");
+  if (examHead) {
+    switchScheduleSubTab("exams");
     setView("exams");
     return;
   }
@@ -2550,7 +3287,7 @@ elements.clearData.addEventListener("click", async () => {
     kicker: "清除本地数据",
     title: "清除这台设备上的全部数据？",
     message:
-      "课表、自定义课程、考试和成绩都会从本机移除。学校教务系统中的数据不会改变。",
+      "课表、自定义课程、考试、DDL 事项、成绩、个性化背景与登录会话都会从本机移除。学校教务系统中的数据不会改变。",
     detailTitle: "清除后无法撤销",
     detailMeta: "如需恢复课表，可重新登录学校教务同步",
     confirmLabel: "清除本地数据",
@@ -2560,6 +3297,17 @@ elements.clearData.addEventListener("click", async () => {
   localStorage.removeItem(STORAGE_KEY);
   localStorage.removeItem(EXAM_STORAGE_KEY);
   localStorage.removeItem(GRADE_STORAGE_KEY);
+  localStorage.removeItem(TASKS_STORAGE_KEY);
+  localStorage.removeItem(REMINDER_STORAGE_KEY);
+  localStorage.removeItem(WEEKEND_STORAGE_KEY);
+  localStorage.removeItem(BACKGROUND_STORAGE_KEY);
+  localStorage.removeItem(PERMISSION_GUIDE_STORAGE_KEY);
+  state.permissionGuide = {
+    autostartConfirmed: false,
+    islandConfirmed: false,
+    firstSyncPrompted: false,
+  };
+  state.semester = SEMESTER;
   state.schoolCourses = [];
   state.customCourseRules = [];
   state.hiddenSchoolCourses = [];
@@ -2579,19 +3327,43 @@ elements.clearData.addEventListener("click", async () => {
   state.examAuthenticated = false;
   state.examHasSynced = false;
   state.examError = "";
+  state.tasks = [];
+  state.tasksLoaded = true;
   state.grades = [];
   state.gradeFetchedAt = null;
   state.gradeAuthenticated = false;
   state.gradeHasSynced = false;
   state.gradeError = "";
+  state.weekendMode = "auto";
+  state.reminderSettings = { ...DEFAULT_REMINDER_SETTINGS };
   state.examStateLoaded = true;
   state.gradeStateLoaded = true;
+  resetBackgroundSettings({ silent: true });
+  localStorage.removeItem(BACKGROUND_STORAGE_KEY);
+  appActions.resetWidgetAppearanceUi?.();
+  try {
+    if (window.GDUTSchedule?.clearLocalNativeData) {
+      window.GDUTSchedule.clearLocalNativeData();
+    } else {
+      window.GDUTSchedule?.clearSessionCookies?.();
+      window.GDUTSchedule?.clearBackgroundMedia?.();
+      window.GDUTSchedule?.clearWidgetBackgroundImage?.();
+      window.GDUTSchedule?.unpinTaskIsland?.("");
+    }
+  } catch {
+    // Ignore non-Android preview
+  }
   syncFocusSchedule();
+  if (state.focusStatus) renderPermissionGuideUi(state.focusStatus);
   render();
   renderExams();
+  renderTasks();
+  updateScheduleSubTabBadges();
   renderGrades();
   renderCustomSchedule();
-  toast("本地课表、自定义课程、考试与成绩已清除");
+  renderPersonalize();
+  setTimeout(() => refreshFocusStatus(), 350);
+  toast("本地数据、背景与登录会话已清除");
 });
 elements.importBtn.addEventListener("click", () => openDialog(elements.importDialog));
 $("#close-course").addEventListener("click", () => closeDialog(elements.courseDialog));
@@ -2615,17 +3387,21 @@ $("#close-exam-dialog").addEventListener("click", () => {
 $("#about-btn").addEventListener("click", () => openDialog(elements.aboutDialog));
 $("#close-about").addEventListener("click", () => closeDialog(elements.aboutDialog));
 $("#about-confirm").addEventListener("click", () => closeDialog(elements.aboutDialog));
-$("#close-sync-update")?.addEventListener("click", () =>
-  closeDialog(elements.syncUpdateDialog),
-);
-elements.syncUpdateDismiss?.addEventListener("click", () =>
-  closeDialog(elements.syncUpdateDialog),
-);
+$("#close-sync-update")?.addEventListener("click", () => {
+  elements.syncUpdateDialog.classList.remove("is-stacked");
+  closeDialog(elements.syncUpdateDialog);
+});
+elements.syncUpdateDismiss?.addEventListener("click", () => {
+  elements.syncUpdateDialog.classList.remove("is-stacked");
+  closeDialog(elements.syncUpdateDialog);
+});
 elements.syncUpdateGoExams?.addEventListener("click", () => {
+  elements.syncUpdateDialog.classList.remove("is-stacked");
   closeDialog(elements.syncUpdateDialog);
   setView("exams");
 });
 elements.syncUpdateGoGrades?.addEventListener("click", () => {
+  elements.syncUpdateDialog.classList.remove("is-stacked");
   closeDialog(elements.syncUpdateDialog);
   setView("grades");
 });
@@ -2635,27 +3411,49 @@ elements.confirmAccept.addEventListener("click", () => settleConfirmation(true))
 elements.confirmDialog.addEventListener("click", (event) => {
   if (event.target === elements.confirmDialog) settleConfirmation(false);
 });
+function dismissTopDialog() {
+  if (!elements.confirmDialog.classList.contains("hidden")) {
+    settleConfirmation(false);
+    return true;
+  }
+  if (!elements.pickerDialog.classList.contains("hidden")) {
+    closePicker();
+    return true;
+  }
+  if (!elements.backgroundAdjustDialog.classList.contains("hidden")) {
+    leaveBackgroundAdjustment({ save: false });
+    return true;
+  }
+  if (!elements.widgetBgPreviewDialog.classList.contains("hidden")) {
+    if (appActions.closeWidgetBgPreview) {
+      appActions.closeWidgetBgPreview({ discard: true });
+    } else {
+      window.GDUTSchedule?.discardWidgetBackgroundDraft?.();
+      closeDialog(elements.widgetBgPreviewDialog);
+    }
+    return true;
+  }
+  const openDialogs = [
+    ...document.querySelectorAll(".dialog-backdrop:not(.hidden)"),
+  ];
+  if (!openDialogs.length) return false;
+  const topDialog =
+    openDialogs.find((el) => el.classList.contains("is-stacked")) ||
+    openDialogs[openDialogs.length - 1];
+  if (topDialog === elements.examDialog) state.editingExamId = null;
+  if (topDialog === elements.taskDialog) state.editingTaskId = null;
+  if (topDialog === elements.restoreSchoolDialog) state.pendingRestoreHidden = [];
+  if (topDialog === elements.syncUpdateDialog) {
+    elements.syncUpdateDialog.classList.remove("is-stacked");
+  }
+  closeDialog(topDialog);
+  return true;
+}
+
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    if (!elements.confirmDialog.classList.contains("hidden")) {
+    if (dismissTopDialog()) {
       event.preventDefault();
-      settleConfirmation(false);
-      return;
-    }
-    if (!elements.pickerDialog.classList.contains("hidden")) {
-      event.preventDefault();
-      closePicker();
-      return;
-    }
-    if (!elements.backgroundAdjustDialog.classList.contains("hidden")) {
-      event.preventDefault();
-      leaveBackgroundAdjustment({ save: false });
-      return;
-    }
-    const openDialogs = [...document.querySelectorAll(".dialog-backdrop:not(.hidden)")];
-    if (openDialogs.length) {
-      event.preventDefault();
-      closeDialog(openDialogs[openDialogs.length - 1]);
     }
   }
 });
@@ -2676,8 +3474,8 @@ for (const backdrop of [
   elements.importDialog,
   elements.aboutDialog,
   elements.backgroundAdjustDialog,
-  elements.widgetBgPreviewDialog,
   elements.syncUpdateDialog,
+  elements.permissionGuideDialog,
 ]) {
   backdrop.addEventListener("click", (event) => {
     if (event.target !== backdrop) return;
@@ -2688,6 +3486,9 @@ for (const backdrop of [
     if (backdrop === elements.examDialog) state.editingExamId = null;
     if (backdrop === elements.taskDialog) state.editingTaskId = null;
     if (backdrop === elements.restoreSchoolDialog) state.pendingRestoreHidden = [];
+    if (backdrop === elements.syncUpdateDialog) {
+      elements.syncUpdateDialog.classList.remove("is-stacked");
+    }
     closeDialog(backdrop);
   });
 }
@@ -2712,9 +3513,10 @@ function runAfterFirstPaint(callback) {
 }
 
 function hydrateStartupState() {
-  state.tasks = loadTasksFromStorage();
-  syncNativeCompletedTasks();
+  ensureTasksLoaded();
+  const tasksChanged = syncNativeCompletedTasks();
   updateScheduleSubTabBadges();
+  let needsRender = tasksChanged;
   if (loadExamState() && state.exams.length) {
     const visibleDates = new Set(
       weekDayMetadata(state.selectedWeek || 1)
@@ -2724,23 +3526,41 @@ function hydrateStartupState() {
     const hasVisibleWeekExam = state.exams.some((exam) =>
       visibleDates.has(exam.date),
     );
-    if (hasVisibleWeekExam) render();
+    if (hasVisibleWeekExam) needsRender = true;
   }
+  if (needsRender) render();
   syncFocusSchedule();
   if (!window.GDUTSchedule?.syncFocusEvents) {
     syncWidgetSnapshot();
   }
-  if (state.autoRefreshPending) {
-    setTimeout(refreshStaleSchedule, 1200);
-  }
-  setTimeout(refreshExamRemindersOnLaunch, 1800);
 }
 
-window.onNativeTasksUpdated = () => {
+function handleNativeTasksSynced() {
   if (syncNativeCompletedTasks()) {
+    render();
     renderTasks();
+    updateScheduleSubTabBadges();
     syncFocusSchedule();
     syncWidgetSnapshot();
+  }
+}
+
+window.onNativeTasksUpdated = handleNativeTasksSynced;
+window.onNativeFocusResume = () => {
+  const fromPermissionJump = state.pendingPermissionReturn;
+  state.pendingPermissionReturn = false;
+  if (
+    fromPermissionJump ||
+    state.view === "mine" ||
+    !elements.permissionGuideDialog?.classList.contains("hidden")
+  ) {
+    refreshFocusStatus({
+      onReady() {
+        if (fromPermissionJump) {
+          toast("权限状态已自动刷新");
+        }
+      },
+    });
   }
 };
 
@@ -2754,14 +3574,25 @@ document.addEventListener("visibilitychange", () => {
   if (bgVideo && bgVideo.paused) {
     bgVideo.play?.().catch?.(() => {});
   }
-  if (syncNativeCompletedTasks()) {
-    renderTasks();
-    syncFocusSchedule();
-    syncWidgetSnapshot();
-  }
+  handleNativeTasksSynced();
 });
 
+function formatSemesterHeading(code = SEMESTER) {
+  const match = String(code || "").match(/^(\d{4})(\d{2})$/);
+  if (!match) return "当前学期";
+  const year = Number(match[1]);
+  if (match[2] === "01") return `${year} 秋季学期`;
+  if (match[2] === "02") return `${year + 1} 春季学期`;
+  return `${year} 第 ${Number(match[2])} 学期`;
+}
+
+for (const node of document.querySelectorAll("[data-semester-label]")) {
+  node.textContent = formatSemesterHeading(SEMESTER);
+}
+
 initializeTheme();
+loadPermissionGuideState();
+setFocusTestScene("course");
 state.weekendMode = loadWeekendMode();
 syncBackgroundPreviewRatio();
 loadState();
@@ -2785,14 +3616,7 @@ window.setInterval(() => {
 }, 60_000);
 
 window.__gdutHandleBack = () => {
-  const openDialogs = Array.from(
-    document.querySelectorAll(".dialog-backdrop:not(.hidden)"),
-  );
-  if (openDialogs.length > 0) {
-    const topDialog =
-      openDialogs.find((el) => el.classList.contains("is-stacked")) ||
-      openDialogs[openDialogs.length - 1];
-    closeDialog(topDialog);
+  if (dismissTopDialog()) {
     return true;
   }
   if (state.view === "custom") {

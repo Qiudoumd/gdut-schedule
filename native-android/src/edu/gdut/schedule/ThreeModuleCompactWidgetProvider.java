@@ -14,22 +14,6 @@ import org.json.JSONObject;
 
 public class ThreeModuleCompactWidgetProvider extends AppWidgetProvider {
     @Override
-    public void onReceive(Context context, Intent intent) {
-        super.onReceive(context, intent);
-        if (intent == null) return;
-        if (ScheduleComboWidgetProvider.ACTION_COMPLETE_WIDGET_TASK.equals(intent.getAction())) {
-            String taskId = intent.getStringExtra(CourseReminderReceiver.EXTRA_TASK_ID);
-            if (taskId != null && !taskId.isEmpty()) {
-                WidgetDataStore.markTaskCompleted(context, taskId);
-                FocusNotificationDispatcher.cancel(
-                    context,
-                    CourseReminderReceiver.PINNED_TASK_NOTIFICATION_ID
-                );
-            }
-        }
-    }
-
-    @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         if (appWidgetIds == null) return;
         for (int appWidgetId : appWidgetIds) {
@@ -99,7 +83,7 @@ public class ThreeModuleCompactWidgetProvider extends AppWidgetProvider {
             R.id.widget_3c_ddl_list,
             R.id.widget_3c_ddl_empty,
             WidgetListService.SECTION_TASKS,
-            taskTemplatePendingIntent(context, ThreeModuleCompactWidgetProvider.class, appWidgetId)
+            taskTemplatePendingIntent(context, appWidgetId, 1)
         );
 
         manager.updateAppWidget(appWidgetId, views);
@@ -154,18 +138,19 @@ public class ThreeModuleCompactWidgetProvider extends AppWidgetProvider {
 
     static PendingIntent taskTemplatePendingIntent(
         Context context,
-        Class<?> providerClass,
-        int appWidgetId
+        int appWidgetId,
+        int slot
     ) {
-        Intent intent = new Intent(context, providerClass);
-        intent.setAction(ScheduleComboWidgetProvider.ACTION_COMPLETE_WIDGET_TASK);
+        Intent intent = new Intent(context, CourseReminderReceiver.class);
+        intent.setAction(CourseReminderReceiver.ACTION_COMPLETE_TASK);
+        intent.putExtra(CourseReminderReceiver.EXTRA_NOTIFICATION_ID, 0);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 31) {
             flags |= PendingIntent.FLAG_MUTABLE;
         }
         return PendingIntent.getBroadcast(
             context,
-            62000 + appWidgetId,
+            62000 + (appWidgetId * 10) + slot,
             intent,
             flags
         );

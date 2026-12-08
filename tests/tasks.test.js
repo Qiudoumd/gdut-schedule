@@ -93,6 +93,83 @@ test("daily course reminders append 7-day upcoming schedule summary", () => {
       buildUpcomingScheduleSummary([], [task], date, 7),
   });
   assert.equal(daily.length, 1);
-  assert.match(daily[0].content, /📌 7天内日程\(1\)：计网大作业\(2天后\)/);
+  assert.match(daily[0].content, /📌 7天内日程\(1\)：计网大作业\(3天后\)/);
   assert.equal(taskCountdown(task, now).label, "剩3天");
+
+  // A task due tomorrow must say (明天), never (今天), when the evening reminder fires today,
+  // while an already-passed task earlier today is excluded and tonight's DDL says (今天23:59).
+  const [pastTodayTask, tonightTask, tomorrowTask] = normalizeTasks([
+    {
+      id: "t-past-today",
+      title: "早间实验提交",
+      dueDate: "2026-12-04",
+      dueTime: "12:00",
+    },
+    {
+      id: "t-tonight",
+      title: "今晚小测",
+      dueDate: "2026-12-04",
+      dueTime: "23:59",
+    },
+    {
+      id: "t-tomorrow",
+      title: "离散数学作业",
+      dueDate: "2026-12-05",
+      dueTime: "23:59",
+    },
+  ]);
+  const dailyTomorrow = buildDailyCourseReminderEvents(courses, null, now, 2, {
+    reminderTime: "18:00",
+    upcomingSummaryForDate: (date) =>
+      buildUpcomingScheduleSummary([], [pastTodayTask, tonightTask, tomorrowTask], date, 7),
+  });
+  assert.doesNotMatch(dailyTomorrow[0].content, /早间实验提交/);
+  assert.match(dailyTomorrow[0].content, /今晚小测\(今天23:59\)/);
+  assert.match(dailyTomorrow[0].content, /离散数学作业\(明天\)/);
+});
+
+test("conciseChipTitle preserves emoji surrogate pairs without splitting", () => {
+  const now = new Date(2026, 11, 4, 8, 0, 0);
+  const [task] = normalizeTasks([
+    {
+      id: "t-emoji",
+      title: "📝🔥计网实验报告",
+      dueDate: "2026-12-04",
+      dueTime: "23:59",
+      milestones: ["0d"],
+    },
+  ]);
+  const events = buildTaskReminderEvents([task], now);
+  assert.ok(events.length >= 1);
+  // No lone UTF-16 surrogate halves in chipLeft
+  for (const ev of events) {
+    assert.doesNotMatch(ev.chipLeft, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  }
+});
+
+test("2-hour sprint still fires when 0d morning reminder is disabled, but stops when all milestones are off", () => {
+  const now = new Date(2026, 11, 4, 8, 0, 0);
+  const [without0d, muted] = normalizeTasks([
+    {
+      id: "t-no-0d",
+      title: "计网报告",
+      dueDate: "2026-12-10",
+      dueTime: "23:59",
+      milestones: ["3d", "1d"],
+    },
+    {
+      id: "t-muted",
+      title: "静音待办",
+      dueDate: "2026-12-10",
+      dueTime: "23:59",
+      milestones: [],
+    },
+  ]);
+
+  const eventsWithout0d = buildTaskReminderEvents([without0d], now);
+  assert.deepEqual(
+    eventsWithout0d.map((e) => e.id),
+    ["task-t-no-0d-3d", "task-t-no-0d-1d", "task-t-no-0d-2h"],
+  );
+  assert.equal(buildTaskReminderEvents([muted], now).length, 0);
 });

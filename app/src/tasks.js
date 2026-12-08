@@ -1,10 +1,10 @@
 import { localDateKey, parseDateKey } from "./schedule.js";
 
-function cleanText(value) {
+function taskCleanText(value) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 
-function dateParts(raw) {
+function taskDateParts(raw) {
   const match = String(raw || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) return null;
   return {
@@ -35,7 +35,7 @@ const NODE_DISPLAY_MS = 30 * 60 * 1000;
 const SPRINT_LEAD_MS = 2 * 60 * 60 * 1000;
 const SPRINT_AFTER_MS = 5 * 60 * 1000;
 
-function parseClock(raw) {
+function taskParseClock(raw) {
   const match = String(raw || "").trim().match(/^(\d{1,2}):(\d{2})$/);
   if (!match) return null;
   const hour = Number(match[1]);
@@ -55,9 +55,9 @@ export function normalizeMilestones(list) {
 }
 
 export function normalizeTaskRecord(record) {
-  const title = cleanText(record?.title);
+  const title = taskCleanText(record?.title);
   const dateObj = parseDateKey(record?.dueDate);
-  const clock = parseClock(record?.dueTime || "23:59") || {
+  const clock = taskParseClock(record?.dueTime || "23:59") || {
     hour: 23,
     minute: 59,
     label: "23:59",
@@ -77,14 +77,14 @@ export function normalizeTaskRecord(record) {
 
   return {
     id:
-      cleanText(record?.id) ||
+      taskCleanText(record?.id) ||
       `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     title,
-    course: cleanText(record?.course),
+    course: taskCleanText(record?.course),
     dueDate,
     dueTime: clock.label,
     dueAt,
-    note: cleanText(record?.note),
+    note: taskCleanText(record?.note),
     milestones: normalizeMilestones(record?.milestones),
     done: Boolean(record?.done),
     doneAt: record?.done && Number.isFinite(Number(record?.doneAt)) ? Number(record.doneAt) : null,
@@ -116,8 +116,8 @@ export function taskCountdown(task, now = new Date()) {
   }
   const nowDate = new Date(now);
   const nowMs = nowDate.getTime();
-  const todayParts = dateParts(localDateKey(nowDate));
-  const dueParts = dateParts(task?.dueDate);
+  const todayParts = taskDateParts(localDateKey(nowDate));
+  const dueParts = taskDateParts(task?.dueDate);
   if (!todayParts || !dueParts || !Number.isFinite(task?.dueAt)) {
     return { done: false, overdue: false, days: null, label: "待定", level: "normal" };
   }
@@ -171,9 +171,9 @@ export function milestoneSummaryLabel(milestones) {
 }
 
 function conciseChipTitle(title, prefix = "DDL·", maxChars = 7) {
-  const clean = cleanText(title).replace(/\s+/g, "");
-  const available = Math.max(2, maxChars - prefix.length);
-  return `${prefix}${clean.slice(0, available)}`;
+  const clean = taskCleanText(title).replace(/\s+/g, "");
+  const available = Math.max(2, maxChars - [...prefix].length);
+  return `${prefix}${[...clean].slice(0, available).join("")}`;
 }
 
 function taskDetailText(task, extraLine = "") {
@@ -192,7 +192,7 @@ function taskDetailText(task, extraLine = "") {
  */
 export function buildTaskReminderEvents(tasks, now = new Date(), options = {}) {
   const nowMs = new Date(now).getTime();
-  const anchorClock = parseClock(options?.nodeTime || "09:00") || {
+  const anchorClock = taskParseClock(options?.nodeTime || "09:00") || {
     hour: 9,
     minute: 0,
     label: "09:00",
@@ -274,25 +274,26 @@ export function buildTaskReminderEvents(tasks, now = new Date(), options = {}) {
           content: taskDetailText(task, "提醒  今天截止（静默早间提示）"),
         });
       }
+    }
 
-      // Final 2-hour sprint (single alert once, stays up until deadline + 5 min)
-      if (sprintExpireAt > nowMs) {
-        events.push({
-          id: `task-${task.id}-2h`,
-          taskId: task.id,
-          kind: "task-sprint",
-          silent: false,
-          title: `${task.title} · 即将截止`,
-          startAt: task.dueAt,
-          endAt: task.dueAt,
-          notifyAt: sprintAt,
-          expireAt: sprintExpireAt,
-          chipLeft: conciseChipTitle(task.title, "剩2时·"),
-          chipRight: "最后2小时",
-          chipBadge: task.dueTime,
-          content: taskDetailText(task, "状态  距离截止不到 2 小时，完成后可点击标记"),
-        });
-      }
+    // Final 2-hour sprint (fires whenever the task keeps at least one milestone enabled,
+    // independent of whether the 09:00 same-day "0d" heads-up is toggled on)
+    if (milestones.length > 0 && sprintExpireAt > nowMs) {
+      events.push({
+        id: `task-${task.id}-2h`,
+        taskId: task.id,
+        kind: "task-sprint",
+        silent: false,
+        title: `${task.title} · 即将截止`,
+        startAt: task.dueAt,
+        endAt: task.dueAt,
+        notifyAt: sprintAt,
+        expireAt: sprintExpireAt,
+        chipLeft: conciseChipTitle(task.title, "剩2时·"),
+        chipRight: "最后2小时",
+        chipBadge: task.dueTime,
+        content: taskDetailText(task, "状态  距离截止不到 2 小时，完成后可点击标记"),
+      });
     }
   }
 
@@ -333,8 +334,8 @@ export function buildUpcomingScheduleSummary(exams, tasks, fromDate, days = 7) {
     0,
     0,
   );
-  const startMs = start.getTime();
-  const endMs = startMs + Math.max(1, days) * 86_400_000 - 1;
+  const startMs = Math.max(start.getTime(), fromDate.getTime());
+  const endMs = start.getTime() + Math.max(1, days) * 86_400_000 - 1;
   const items = [];
 
   for (const task of tasks || []) {

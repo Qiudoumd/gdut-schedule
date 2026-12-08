@@ -234,7 +234,7 @@ export function handleCustomCourseSubmit(event) {
     return;
   }
 
-  const rule = normalizeCustomRule({
+  const rule = appActions.normalizeCustomRule({
     id:
       state.editingCustomRuleId ||
       `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -252,11 +252,19 @@ export function handleCustomCourseSubmit(event) {
     return;
   }
 
+  const anchor = state.anchor || appActions.fallbackCourseAnchor?.() || null;
+  const expanded = expandCustomCourseRule(rule, anchor);
+  if (!expanded.length) {
+    elements.customCourseError.textContent =
+      "上课日期早于当前学期第 1 周，无法归入本学期课表。";
+    return;
+  }
+
   const conflicts = findCustomCourseConflicts(
     rule,
     state.schoolCourses,
     state.customCourseRules,
-    state.anchor,
+    anchor,
     state.hiddenSchoolCourses,
   );
   if (conflicts.length) {
@@ -358,7 +366,40 @@ export async function deleteCustomRule(ruleId) {
   toast("自定义课程已删除");
 }
 
+function findRestoreHiddenConflicts(keysToRestore) {
+  const remainingHidden = state.hiddenSchoolCourses.filter(
+    (entry) => !keysToRestore.has(entry.key),
+  );
+  const conflicts = [];
+  for (const rule of state.customCourseRules || []) {
+    const found = findCustomCourseConflicts(
+      rule,
+      state.schoolCourses,
+      [],
+      state.anchor,
+      remainingHidden,
+    );
+    for (const conflict of found) {
+      if (conflict.source === "school") {
+        conflicts.push({
+          ...conflict,
+          customName: rule.name,
+        });
+      }
+    }
+  }
+  return conflicts;
+}
+
 export function restoreHiddenCourse(key) {
+  const conflicts = findRestoreHiddenConflicts(new Set([key]));
+  if (conflicts.length) {
+    const first = conflicts[0];
+    toast(
+      `无法恢复：${first.dateKey} 与自定义课程《${first.customName}》时间冲突`,
+    );
+    return;
+  }
   state.hiddenSchoolCourses = state.hiddenSchoolCourses.filter(
     (entry) => entry.key !== key,
   );
@@ -370,6 +411,15 @@ export function restoreHiddenCourse(key) {
 
 export async function restoreAllHiddenCourses() {
   if (!state.hiddenSchoolCourses.length) return;
+  const allKeys = new Set(state.hiddenSchoolCourses.map((entry) => entry.key));
+  const conflicts = findRestoreHiddenConflicts(allKeys);
+  if (conflicts.length) {
+    const first = conflicts[0];
+    toast(
+      `有 ${conflicts.length} 处与自定义课程冲突（如 ${first.dateKey}《${first.customName}》），请先处理冲突或单条恢复`,
+    );
+    return;
+  }
   const confirmed = await requestConfirmation({
     kicker: "学校课程",
     title: "恢复全部隐藏课程？",
@@ -477,7 +527,7 @@ export function reconcileHiddenSchoolCourses() {
     present.push(updated);
   }
   state.hiddenSchoolCourses = next;
-  refreshCourseOccurrences();
+  appActions.refreshCourseOccurrences?.();
   return { present, removed };
 }
 
@@ -502,15 +552,30 @@ export function openRestoreSchoolDialog(entries) {
 }
 
 export function confirmRestorePendingSchoolCourses() {
-  const keys = new Set(state.pendingRestoreHidden.map((entry) => entry.key));
+  const restorableKeys = new Set();
+  let skippedConflicts = 0;
+  for (const entry of state.pendingRestoreHidden || []) {
+    const singleKey = new Set([entry.key]);
+    if (findRestoreHiddenConflicts(singleKey).length) {
+      skippedConflicts += 1;
+      continue;
+    }
+    restorableKeys.add(entry.key);
+  }
   state.hiddenSchoolCourses = state.hiddenSchoolCourses.filter(
-    (entry) => !keys.has(entry.key),
+    (entry) => !restorableKeys.has(entry.key),
   );
   state.pendingRestoreHidden = [];
   appActions.saveState();
   appActions.render();
   renderCustomSchedule();
   closeDialog(elements.restoreSchoolDialog);
-  toast("已恢复学校课程");
+  if (skippedConflicts > 0 && restorableKeys.size > 0) {
+    toast(`已恢复 ${restorableKeys.size} 条，跳过 ${skippedConflicts} 条冲突课程`);
+  } else if (skippedConflicts > 0) {
+    toast(`未恢复：${skippedConflicts} 条课程与现有自定义课程冲突`);
+  } else {
+    toast("已恢复学校课程");
+  }
 }
 

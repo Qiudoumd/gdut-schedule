@@ -523,6 +523,24 @@ test("detectCurrentWeek picks nearest week on exam/gap weeks instead of jumping 
   const anchor = { week: 9, monday: new Date(2026, 9, 26) };
   // 8 weeks after week 9 => week 17 (not in [1, 16]), should pick nearest = 16, not 1.
   assert.equal(detectCurrentWeek(courses, new Date(2026, 11, 22), anchor), 16);
+
+  // Without an explicit anchor, detectCurrentWeek estimates academic week from semester start
+  // instead of always returning week 1.
+  const fullTerm = normalizeCourses(
+    Array.from({ length: 18 }, (_, i) => course({ zc: String(i + 1) })),
+  );
+  assert.equal(detectCurrentWeek(fullTerm, new Date(2026, 9, 27), null), 9);
+});
+
+test("toIcs emits distinct UIDs for multiple meetings of the same course in the same week", () => {
+  const courses = normalizeCourses([
+    course({ dgksdm: "same-id", zc: "5", xq: "2", jcdm2: "01,02" }),
+    course({ dgksdm: "same-id", zc: "5", xq: "4", jcdm2: "05,06" }),
+  ]);
+  const ics = toIcs(courses, new Date(2026, 8, 1));
+  const uids = [...ics.matchAll(/^UID:(.+)$/gm)].map((m) => m[1]);
+  assert.equal(uids.length, 2);
+  assert.notEqual(uids[0], uids[1]);
 });
 
 test("daily course reminders skip Saturday duplicates and empty course lists", () => {

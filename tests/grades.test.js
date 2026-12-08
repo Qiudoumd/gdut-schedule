@@ -204,3 +204,47 @@ test("excludes inactive or superseded grades (isactive=0) from GPA and credit to
   assert.equal(summary.cumulative.gpa, 4);
   assert.equal(summary.semesters[0].totalCredits, 4);
 });
+
+test("deduplicates paginated grade rows and supersedes same-term makeup/retake duplicates", () => {
+  const grades = normalizeGrades([
+    row({ kcmc: "操作系统", cjdm: "C001", zcj: "88", cjjd: "3.8", xf: "3.0" }),
+    row({ kcmc: "操作系统", cjdm: "C001", zcj: "88", cjjd: "3.8", xf: "3.0" }),
+    row({ kcmc: "概率论", zcj: "52", cjjd: "0.0", xf: "3.0", ksxzmc: "正常考试" }),
+    row({ kcmc: "概率论", zcj: "75", cjjd: "2.5", xf: "3.0", ksxzmc: "补考" }),
+    row({ kcmc: "大学体育", xnxqdm: "202501", zcj: "90", cjjd: "4.0", xf: "1.0" }),
+    row({ kcmc: "大学体育", xnxqdm: "202502", zcj: "85", cjjd: "3.5", xf: "1.0" }),
+  ]);
+  assert.equal(grades.length, 5);
+  const summary = summarizeGradeData(grades);
+  assert.equal(summary.cumulative.includedCount, 4);
+  assert.equal(summary.cumulative.credits, 8);
+  assert.equal(
+    Number(summary.cumulative.gpa.toFixed(3)),
+    Number(((3.8 * 3 + 2.5 * 3 + 4.0 * 1 + 3.5 * 1) / 8).toFixed(3)),
+  );
+});
+
+test("cross-term retakes supersede failed earlier attempts without merging normal multi-term courses", () => {
+  const grades = normalizeGrades([
+    row({ kcmc: "高等数学", xnxqdm: "202501", zcj: "45", cjjd: "0.0", xf: "4.0", xdfsmc: "初修", ksxzmc: "正常考试" }),
+    row({ kcmc: "高等数学", xnxqdm: "202502", zcj: "82", cjjd: "3.2", xf: "4.0", xdfsmc: "重修", ksxzmc: "重修" }),
+    row({ kcmc: "大学体育", xnxqdm: "202501", zcj: "90", cjjd: "4.0", xf: "1.0", xdfsmc: "初修", ksxzmc: "正常考试" }),
+    row({ kcmc: "大学体育", xnxqdm: "202502", zcj: "85", cjjd: "3.5", xf: "1.0", xdfsmc: "初修", ksxzmc: "正常考试" }),
+  ]);
+  const summary = summarizeGradeData(grades);
+  assert.equal(summary.cumulative.includedCount, 3);
+  assert.equal(summary.cumulative.credits, 6);
+  assert.equal(
+    Number(summary.cumulative.gpa.toFixed(3)),
+    Number(((3.2 * 4 + 4.0 * 1 + 3.5 * 1) / 6).toFixed(3)),
+  );
+});
+
+test("gradeDedupeKey does not drop distinct courses or terms that share cjdm", () => {
+  const grades = normalizeGrades([
+    row({ kcmc: "操作系统", xnxqdm: "202501", cjdm: "01", zcj: "90", cjjd: "4.0", xf: "3.0" }),
+    row({ kcmc: "计算机网络", xnxqdm: "202501", cjdm: "01", zcj: "85", cjjd: "3.5", xf: "3.0" }),
+    row({ kcmc: "操作系统", xnxqdm: "202501", cjdm: "01", zcj: "90", cjjd: "4.0", xf: "3.0" }),
+  ]);
+  assert.equal(grades.length, 2);
+});

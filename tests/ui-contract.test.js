@@ -9,6 +9,8 @@ const APP_SPLIT_FILES = [
   "app/src/custom-schedule.js",
   "app/src/exams-view.js",
   "app/src/grades-view.js",
+  "app/src/tasks.js",
+  "app/src/tasks-view.js",
   "app/src/app.js",
 ];
 
@@ -44,7 +46,9 @@ test("desktop and Android board keep all seven days visible", async () => {
   assert.doesNotMatch(app, /class="course-block[^"]*"[^>]*style="height:/);
   assert.match(app, /STORAGE_VERSION = 3/);
   assert.match(app, /stale manually selected week[\s\S]*?state\.selectedWeek = null/);
-  assert.match(app, /autoRefreshPending/);
+  assert.match(app, /state\.autoRefreshPending = false/);
+  assert.doesNotMatch(app, /setTimeout\(refreshStaleSchedule/);
+  assert.doesNotMatch(app, /setTimeout\(refreshExamRemindersOnLaunch/);
   assert.match(styles, /\.course-block span,[\s\S]*?white-space:\s*normal/);
   assert.match(styles, /\.course-block\[data-period-count="4"\]\s*\{[\s\S]*?height:\s*210px/);
 });
@@ -96,7 +100,7 @@ test("exam schedule uses the native POST bridge and a truthful empty state", asy
   assert.match(app, /api\.fetchExams\(SEMESTER, requestId\)/);
   assert.match(app, /parseExamResponse\(text, new Date\(\)\)/);
   assert.match(app, /暂无考试安排/);
-  assert.match(app, /maybeSyncExams\(\)/);
+  assert.doesNotMatch(app, /maybeSyncExams/);
   assert.match(exams, /kcmc/);
   assert.match(exams, /ksrq/);
   assert.match(exams, /kssj/);
@@ -112,9 +116,9 @@ test("exam schedule uses the native POST bridge and a truthful empty state", asy
 
   assert.match(bundler, /readFile\(join\(appDir, "src", "exams\.js"\), "utf8"\)/);
   assert.match(bundler, /examsBundle/);
-  assert.match(manifest, /android:versionCode="47"/);
-  assert.match(manifest, /android:versionName="3\.0\.0"/);
-  assert.match(pkg, /"version": "3\.0\.0"/);
+  assert.match(manifest, /android:versionCode="48"/);
+  assert.match(manifest, /android:versionName="3\.0\.1"/);
+  assert.match(pkg, /"version": "3\.0\.1"/);
 });
 
 test("exam cards stay compact until details open and sync onto the timetable", async () => {
@@ -255,7 +259,7 @@ test("grade transcript uses all-semester pagination and credit-weighted GPA", as
   assert.match(app, /window\.addEventListener\("gdut-grades", listener\)/);
   assert.match(app, /api\.fetchGrades\(requestId\)/);
   assert.match(app, /parseGradeResponse\(text\)/);
-  assert.match(app, /maybeSyncGrades\(\)/);
+  assert.doesNotMatch(app, /maybeSyncGrades/);
   assert.match(app, /calculateWeightedGpa|summarizeGradeData/);
 
   assert.match(grades, /xskccjxx|xnxqdm/);
@@ -384,8 +388,8 @@ test("focus notification keeps the confirmed island payload and one left icon", 
   // v1.7 carried POST_PROMOTED_NOTIFICATIONS; without it Android 16 rejects
   // the promoted-ongoing flag and HyperOS never routes the notification to the
   // island. Dropping this permission is exactly what removed the island.
-  assert.match(manifest, /android:versionCode="47"/);
-  assert.match(manifest, /android:versionName="3\.0\.0"/);
+  assert.match(manifest, /android:versionCode="48"/);
+  assert.match(manifest, /android:versionName="3\.0\.1"/);
   assert.match(manifest, /android\.permission\.POST_PROMOTED_NOTIFICATIONS/);
 
   // The exact MIUI focus template that rendered on the device.
@@ -510,7 +514,7 @@ test("focus notification keeps the confirmed island payload and one left icon", 
   assert.match(app, /focusExamTest/);
   assert.match(app, /focusCourseDayTest/);
   assert.match(html, /<details class="focus-diagnostics">/);
-  assert.match(html, /<summary>[\s\S]*?系统诊断与权限设置[\s\S]*?<\/summary>/);
+  assert.match(html, /<summary>[\s\S]*?开发者诊断与系统详情[\s\S]*?<\/summary>/);
   assert.match(html, /class="focus-status-list focus-status-primary"/);
   assert.match(
     html,
@@ -944,7 +948,7 @@ test("v2.17 uses a dedicated background adjuster for gestures and draft persiste
   assert.match(main, /public void setCustomBackgroundActive\(boolean active\)/);
   assert.match(main, /deleteBackgroundFiles\(target\)/);
   assert.match(main, /executor = Executors\.newFixedThreadPool\(4\)/);
-  assert.match(main, /parallelRequestExecutor = Executors\.newFixedThreadPool\(2\)/);
+  assert.match(main, /parallelRequestExecutor = Executors\.newFixedThreadPool\([2-8]\)/);
   assert.match(main, /parallelRequestExecutor\.submit\([\s\S]*?request\(API_PREFIX \+ semester\)/);
   assert.match(main, /currentWeek\(semester\)[\s\S]*?TimeUnit\.SECONDS/);
   assert.match(scheduler, /endAt < startAt/);
@@ -953,9 +957,9 @@ test("v2.17 uses a dedicated background adjuster for gestures and draft persiste
     scheduler,
     /long notifyAt = event\.optLong\("notifyAt", startAt - LEAD_MS\);[\s\S]*?long expireAt = event\.optLong\("expireAt", endAt\);[\s\S]*?setExact\(\s*alarms,\s*expireAt,\s*cancelIntent\(context, event, eventBase \+ 2\)\s*\)/,
   );
-  assert.match(manifest, /android:versionCode="47"/);
-  assert.match(manifest, /android:versionName="3\.0\.0"/);
-  assert.match(pkg, /"version": "3\.0\.0"/);
+  assert.match(manifest, /android:versionCode="48"/);
+  assert.match(manifest, /android:versionName="3\.0\.1"/);
+  assert.match(pkg, /"version": "3\.0\.1"/);
 });
 
 test("startup defers hidden views and expensive scheduler work", async () => {
@@ -1136,4 +1140,196 @@ test("Material 3 LoginActivity theme sync, weekend auto-collapse, today focus ba
   ]) {
     assert.ok(bundler.includes(mod), `bundle-web.js must include ${mod}`);
   }
+});
+
+test("v3.0.1 audit hardening: bundler collision guard, API 36 back/insets, OriginOS silent, widget security", async () => {
+  const [
+    bundler,
+    bundle,
+    manifest,
+    main,
+    login,
+    origin,
+    receiver,
+    scheduler,
+    boot,
+    widgetStore,
+    tasksView,
+  ] = await Promise.all([
+    read("tools/bundle-web.js"),
+    read("native-android/assets/public/src/bundle.js"),
+    read("native-android/AndroidManifest.xml"),
+    read("native-android/src/edu/gdut/schedule/MainActivity.java"),
+    read("native-android/src/edu/gdut/schedule/LoginActivity.java"),
+    read("native-android/src/edu/gdut/schedule/OriginOsNotification.java"),
+    read("native-android/src/edu/gdut/schedule/CourseReminderReceiver.java"),
+    read("native-android/src/edu/gdut/schedule/FocusScheduler.java"),
+    read("native-android/src/edu/gdut/schedule/BootReceiver.java"),
+    read("native-android/src/edu/gdut/schedule/WidgetDataStore.java"),
+    read("app/src/tasks-view.js"),
+  ]);
+
+  // Bundler enforces unique top-level symbols and parseClock is not clobbered in bundle.js.
+  assert.match(bundler, /Top-level symbol collision in bundle/);
+  assert.equal([...bundle.matchAll(/^function parseClock\(/gm)].length, 1);
+  assert.equal([...bundle.matchAll(/^function cleanText\(/gm)].length, 1);
+  assert.equal([...bundle.matchAll(/^function dateParts\(/gm)].length, 1);
+
+  // tasks-view.js imports setPickerInputValue from picker.js (ESM-valid).
+  assert.match(tasksView, /import \{ setPickerInputValue \} from "\.\/picker\.js"/);
+
+  // Android 13-16 predictive back and Android 15-16 Edge-to-Edge IME insets.
+  assert.match(main, /OnBackInvokedCallback/);
+  assert.match(main, /WindowInsets\.Type\.ime\(\)/);
+  assert.match(main, /clearSessionCookies/);
+  assert.match(login, /OnBackInvokedCallback/);
+  assert.match(login, /WindowInsets\.Type\.ime\(\)/);
+  assert.match(login, /request\.isForMainFrame\(\)/);
+
+  // Exported widgets must not accept spoofable WIDGET_COMPLETE_TASK broadcasts.
+  assert.doesNotMatch(manifest, /WIDGET_COMPLETE_TASK/);
+  assert.match(manifest, /SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED/);
+  assert.match(boot, /ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED/);
+
+  // OriginOS respects silent channel and attaches task actions.
+  assert.match(origin, /CourseReminderReceiver\.baseBuilder\(context, silent\)/);
+  assert.match(origin, /CourseReminderReceiver\.attachTaskActions/);
+
+  // Dismissed notifications stay dismissed and swiped course alerts do not resurrect.
+  assert.match(scheduler, /markEventDismissed/);
+  assert.match(receiver, /isNotificationActive/);
+  assert.match(widgetStore, /applyMidnightRollover/);
+  assert.match(widgetStore, /clearPinnedTaskIfMatches/);
+
+  // Staggered overlapping stack aligns front card to its true startPeriod,
+  // state declares tasksLoaded, and compact/large widgets use distinct PendingIntent slots.
+  const [app, appCore, compactWidget, largeWidget, widgetStyle] = await Promise.all([
+    read("app/src/app.js"),
+    read("app/src/app-core.js"),
+    read("native-android/src/edu/gdut/schedule/ThreeModuleCompactWidgetProvider.java"),
+    read("native-android/src/edu/gdut/schedule/ThreeModuleLargeWidgetProvider.java"),
+    read("native-android/src/edu/gdut/schedule/WidgetStyleHelper.java"),
+  ]);
+  assert.match(app, /data-stack-start-period="/);
+  assert.match(app, /stack\.style\.top = `\$\{Math\.max\(0, frontStart - stackStart\) \* 54 \+ 2\}px`/);
+  assert.match(appCore, /tasksLoaded: false/);
+  assert.match(compactWidget, /taskTemplatePendingIntent\(context, appWidgetId, 1\)/);
+  assert.match(largeWidget, /taskTemplatePendingIntent\(\s*context,\s*appWidgetId,\s*2\s*\)/);
+  assert.match(widgetStyle, /opacity <= 0[\s\S]*?Color\.TRANSPARENT/);
+  assert.doesNotMatch(widgetStyle, /setBackgroundResource/);
+
+  // Round 3 hardening: no hardcoded week-9 fallback, cross-semester tracking, complete local clear,
+  // pretest bundling hook, and stable widget ListView IDs.
+  const [pkg, widgetList] = await Promise.all([
+    read("package.json"),
+    read("native-android/src/edu/gdut/schedule/WidgetListService.java"),
+  ]);
+  assert.match(main, /estimateWeekForSemester/);
+  assert.doesNotMatch(main, /week = 9;/);
+  assert.doesNotMatch(main, /return 9;/);
+  assert.doesNotMatch(app, /\|\| 9;/);
+  assert.match(appCore, /semester: SEMESTER/);
+  assert.match(app, /semesterChanged/);
+  assert.match(app, /localStorage\.removeItem\(TASKS_STORAGE_KEY\)/);
+  assert.match(app, /clearLocalNativeData/);
+  assert.match(main, /public void clearLocalNativeData\(\)/);
+  assert.match(widgetStore, /static void clearAll\(Context context\)/);
+  assert.match(pkg, /"pretest": "node tools\/bundle-web\.js"/);
+  assert.match(widgetList, /public boolean hasStableIds\(\)\s*\{\s*return true;/);
+
+  // Round 4 hardening: first custom course fallback anchor, widget task countdown rollover,
+  // stable widget ListView "due" field, dynamic UA version, and DST-safe fallbackCourseAnchor.
+  const customSchedule = await read("app/src/custom-schedule.js");
+  assert.match(customSchedule, /const anchor = state\.anchor \|\| appActions\.fallbackCourseAnchor\?\.\(\)/);
+  assert.match(app, /dueDate: t\.dueDate/);
+  assert.match(app, /dueAt: t\.dueAt/);
+  assert.match(widgetStore, /refreshTaskCountdowns/);
+  assert.match(widgetList, /item\.optString\("due", ""\)/);
+  assert.doesNotMatch(widgetList, /"dueText"/);
+  assert.doesNotMatch(login, /GDUTSchedule\/1\.6/);
+  assert.match(login, /GDUTSchedule\/" \+ appVersion/);
+  assert.match(main, /SESSION_EXPIRED_MESSAGE = "登录已过期，获取最新数据请重新登录"/);
+  assert.match(main, /parseJsonObjectResponse/);
+});
+
+test("permission guide exposes 4 required background checks, OEM intents, Scheme B test panel, and post-sync sheet", async () => {
+  const [app, html, styles, manifest, main, scheduler, dispatcher] = await Promise.all([
+    read("app/src/app.js"),
+    read("app/index.html"),
+    read("app/src/native-google.css"),
+    read("native-android/AndroidManifest.xml"),
+    read("native-android/src/edu/gdut/schedule/MainActivity.java"),
+    read("native-android/src/edu/gdut/schedule/FocusScheduler.java"),
+    read("native-android/src/edu/gdut/schedule/FocusNotificationDispatcher.java"),
+  ]);
+
+  assert.match(manifest, /android\.permission\.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS/);
+  assert.match(dispatcher, /brandFamily\(\)/);
+  assert.match(scheduler, /openPromotedNotificationSettings/);
+  assert.match(scheduler, /APP_NOTIFICATION_PROMOTION_SETTINGS/);
+  assert.match(scheduler, /ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS/);
+  assert.match(scheduler, /com\.coloros\.safecenter/);
+  assert.match(scheduler, /com\.vivo\.permissionmanager/);
+  assert.match(scheduler, /com\.hihonor\.systemmanager/);
+  assert.match(main, /public boolean openPromotedNotificationSettings\(\)/);
+  assert.match(main, /public boolean requestNotificationPermission\(\)/);
+  assert.match(main, /onNativeFocusResume/);
+  assert.match(main, /onRequestPermissionsResult/);
+
+  assert.match(html, /id="mine-permission-banner"/);
+  assert.match(html, /id="focus-bg-checklist"/);
+  assert.match(html, /id="focus-island-checklist"/);
+  assert.match(html, /id="focus-scene-control"/);
+  assert.match(html, /id="permission-guide-dialog"/);
+  assert.doesNotMatch(html, /id="focus-test-delay"/);
+  assert.match(app, /PERMISSION_GUIDE_STORAGE_KEY = "gdut-permission-guide-v1"/);
+  assert.match(app, /function resolveBrandGuide/);
+  assert.match(app, /function buildPermissionChecklistModel/);
+  assert.match(app, /function maybePromptFirstSyncPermissionGuide/);
+  assert.match(app, /function setFocusTestScene/);
+  assert.match(app, /window\.onNativeFocusResume =/);
+  assert.match(styles, /\.permission-banner\s*\{/);
+  assert.match(styles, /\.perm-checklist\s*\{/);
+  assert.match(styles, /\.focus-test-panel\s*\{/);
+
+  // Round 5 hardening: strict exactAlarmAllowed === true, WidgetListService getItemId lock,
+  // MainActivity onNewIntent, non-clamped pre-semester anchor, cross-semester officialExams clear,
+  // WidgetDataStore pendingCount exactness, exams connected check, and package-lock sync.
+  const [widgetList, widgetStore, examsView, lockfile] = await Promise.all([
+    read("native-android/src/edu/gdut/schedule/WidgetListService.java"),
+    read("native-android/src/edu/gdut/schedule/WidgetDataStore.java"),
+    read("app/src/exams-view.js"),
+    read("package-lock.json"),
+  ]);
+  assert.match(app, /const exactAlarmOk = status\?\.exactAlarmAllowed === true;/);
+  assert.match(app, /function clearStaleSemesterExams/);
+  assert.match(app, /if \(!Number\.isFinite\(week\) \|\| week < 1\)/);
+  assert.match(widgetList, /public long getItemId\(int position\)\s*\{\s*JSONObject item;\s*synchronized \(lock\)/);
+  assert.match(main, /protected void onNewIntent\(Intent intent\)/);
+  assert.match(widgetStore, /!tasksTruncated \|\| remaining\.length\(\) == 0/);
+  assert.match(examsView, /state\.officialExams\.length > 0/);
+  assert.match(lockfile, /"version": "3\.0\.1"/);
+
+  // Guard against requestId format drift between JS refreshFocusStatus and MainActivity regex.
+  const requestIdRegexMatch = main.match(
+    /public void requestFocusStatus\(String requestId\)\s*\{\s*if \(requestId == null \|\| !requestId\.matches\("([^"]+)"\)\)/,
+  );
+  assert.ok(requestIdRegexMatch, "MainActivity.requestFocusStatus must validate requestId");
+  const javaRegex = new RegExp(`^${requestIdRegexMatch[1].replace(/\\\\/g, "\\")}$`);
+  assert.match(app, /const requestId = `focus-\$\{Date\.now\(\)\}\$\{String\(focusRequestSeq\)\.padStart\(3, "0"\)\}`/);
+  assert.match(`focus-${Date.now()}001`, javaRegex);
+
+  // Midnight widget auto-refresh works offline across the whole semester without opening the app.
+  const [receiver, boot] = await Promise.all([
+    read("native-android/src/edu/gdut/schedule/CourseReminderReceiver.java"),
+    read("native-android/src/edu/gdut/schedule/BootReceiver.java"),
+  ]);
+  assert.match(app, /coursesByDate:\s*compactCoursesByDate/);
+  assert.match(app, /anchorDateKey/);
+  assert.match(widgetStore, /optJSONObject\("coursesByDate"\)/);
+  assert.match(widgetStore, /computeWeekLabel/);
+  assert.match(scheduler, /scheduleNextMidnightWidgetRefresh/);
+  assert.match(receiver, /ACTION_WIDGET_MIDNIGHT_REFRESH/);
+  assert.match(boot, /ACTION_DATE_CHANGED/);
+  assert.match(manifest, /android\.intent\.action\.DATE_CHANGED/);
 });

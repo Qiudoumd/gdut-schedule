@@ -338,18 +338,30 @@ export function detectCurrentWeek(courses, today = new Date(), anchor = null) {
     }
   }
 
-  const weekAnchor = getFirstWeekMonday(today);
+  const weekAnchor = fallbackAcademicStartMonday(today);
   const diffDays = Math.floor(
     (Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) -
       Date.UTC(weekAnchor.getFullYear(), weekAnchor.getMonth(), weekAnchor.getDate())) /
       86_400_000,
   );
-  const calculated = Math.floor(diffDays / 7) + 1;
+  const calculated = Math.max(1, Math.floor(diffDays / 7) + 1);
 
   if (availableWeeks.includes(calculated)) return calculated;
   return availableWeeks.reduce((nearest, week) =>
     Math.abs(week - calculated) < Math.abs(nearest - calculated) ? week : nearest,
   );
+}
+
+function fallbackAcademicStartMonday(today = new Date()) {
+  const year = today.getFullYear();
+  const month = today.getMonth() + 1;
+  const reference =
+    month >= 8
+      ? new Date(year, 8, 1)
+      : month === 1
+        ? new Date(year - 1, 8, 1)
+        : new Date(year, 2, 1);
+  return getFirstWeekMonday(reference);
 }
 
 export function getFirstWeekMonday(today = new Date()) {
@@ -628,7 +640,7 @@ export function buildCourseEvents(
   now = new Date(),
   options = {},
 ) {
-  const monday = anchor?.monday ? new Date(anchor.monday) : null;
+  const monday = anchor?.monday ? dateAtMidnight(anchor.monday) : null;
   const hasValidAnchor =
     monday && !Number.isNaN(monday.getTime()) && Number(anchor?.week);
 
@@ -879,7 +891,7 @@ export function buildDailyCourseReminderEvents(
         content: [
           saturdayGroups.rows.length ? `周六\n${detailForDay(saturdayGroups)}` : "",
           sundayGroups.rows.length ? `周日\n${detailForDay(sundayGroups)}` : "",
-          upcomingSuffix(target),
+          upcomingSuffix(reminderAt),
         ]
           .filter(Boolean)
           .join("\n\n"),
@@ -913,7 +925,7 @@ export function buildDailyCourseReminderEvents(
       chipBadge: hasCourses ? targetGroups.first.start : "",
       content: [
         hasCourses ? detailForDay(targetGroups) : "明日无课程",
-        upcomingSuffix(target),
+        upcomingSuffix(reminderAt),
       ]
         .filter(Boolean)
         .join("\n\n"),
@@ -988,7 +1000,7 @@ export function toIcs(courses, firstWeekMonday = getFirstWeekMonday()) {
       String(course.content || "").split(/[，,。\r\n]/)[0].trim();
     lines.push(
       "BEGIN:VEVENT",
-      `UID:${course.id}-${course.week}@gdut-schedule`,
+      `UID:${course.id}-${course.week}-${course.weekday}-${course.startPeriod}-${course.endPeriod}@gdut-schedule`,
       `DTSTAMP:${stamp(new Date())}`,
       `DTSTART:${stamp(start)}`,
       `DTEND:${stamp(end)}`,

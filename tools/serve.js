@@ -13,8 +13,14 @@ const mime = {
 };
 
 const server = http.createServer(async (request, response) => {
-  const url = new URL(request.url, `http://${request.headers.host}`);
-  const requested = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
+  let requested;
+  try {
+    const url = new URL(request.url, `http://${request.headers.host}`);
+    requested = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
+  } catch {
+    response.writeHead(400).end("Bad Request");
+    return;
+  }
   const path = normalize(join(root, requested));
 
   if (path !== root && !path.startsWith(`${root}${sep}`)) {

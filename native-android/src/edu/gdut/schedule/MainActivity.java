@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.media.ExifInterface;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
@@ -14,6 +16,7 @@ import android.provider.OpenableColumns;
 import android.view.Display;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
@@ -21,14 +24,19 @@ import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -37,6 +45,8 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -63,18 +73,27 @@ public class MainActivity extends Activity {
     private static final int WIDGET_BG_REQUEST = 3105;
     private static final long MAX_BACKGROUND_BYTES = 80L * 1024L * 1024L;
     private static final long MAX_BACKGROUND_VIDEO_MS = 10_000L;
+    private static final int MAX_RESPONSE_CHARS = 10_000_000;
+    private static final String SESSION_EXPIRED_MESSAGE = "登录已过期，获取最新数据请重新登录";
 
     private volatile WebView webView;
+    private FrameLayout rootContainer;
     private volatile boolean destroyed;
+    private volatile boolean pageTrusted;
+    private volatile boolean pageFinishedOnce;
+    private Object backInvokedCallback;
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
-    private final ExecutorService parallelRequestExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService parallelRequestExecutor = Executors.newFixedThreadPool(4);
     private final ExecutorService schedulerExecutor = Executors.newSingleThreadExecutor();
     private String pendingBackgroundRequestId;
     private String pendingWidgetBgRequestId;
-    private String pendingIcsContent;
+    private String pendingIcsFilePath;
+    private String deferredEventName;
+    private JSONObject deferredEventDetail;
     private boolean customBackgroundActive;
     private Boolean userDarkTheme;
     private final Object backgroundFileLock = new Object();
+    private final Object widgetFileLock = new Object();
     private final Runnable resumeRestoreTask =
         new Runnable() {
             @Override
@@ -114,10 +133,26 @@ public class MainActivity extends Activity {
         if (savedInstanceState != null) {
             pendingBackgroundRequestId = savedInstanceState.getString("pendingBackgroundRequestId");
             pendingWidgetBgRequestId = savedInstanceState.getString("pendingWidgetBgRequestId");
+            pendingIcsFilePath = savedInstanceState.getString("pendingIcsFilePath");
         }
         configureWindow();
         configureWebView();
-        setContentView(webView);
+        rootContainer = new FrameLayout(this);
+        rootContainer.setBackgroundColor(appSurfaceColor(isSystemDark()));
+        if (Build.VERSION.SDK_INT >= 35) {
+            Api35Insets.apply(rootContainer);
+        }
+        rootContainer.addView(
+            webView,
+            new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        );
+        setContentView(rootContainer);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback = Api33Back.register(this, this::handleBackNavigation);
+        }
         webView.loadUrl(APP_URL);
     }
 
@@ -130,9 +165,13 @@ public class MainActivity extends Activity {
         if (pendingWidgetBgRequestId != null) {
             outState.putString("pendingWidgetBgRequestId", pendingWidgetBgRequestId);
         }
+        if (pendingIcsFilePath != null) {
+            outState.putString("pendingIcsFilePath", pendingIcsFilePath);
+        }
     }
 
     private void registerNotificationPermission() {
+        if (destroyed || isFinishing() || isDestroyed()) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
         if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
             == android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -193,6 +232,9 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(surfaceColor);
         getWindow().setNavigationBarColor(surfaceColor);
         getWindow().getDecorView().setBackgroundColor(surfaceColor);
+        if (rootContainer != null) {
+            rootContainer.setBackgroundColor(surfaceColor);
+        }
         if (webView != null) {
             webView.setBackgroundColor(surfaceColor);
         }
@@ -240,17 +282,36 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(
             new WebViewClient() {
                 @Override
-                public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                    if (url == null) return true;
-                    if (url.startsWith(APP_ORIGIN)) return false;
-                    openExternal(Uri.parse(url));
+                public boolean shouldOverrideUrlLoading(
+                    WebView view,
+                    WebResourceRequest request
+                ) {
+                    Uri uri = request == null ? null : request.getUrl();
+                    if (uri == null) return true;
+                    if (isTrustedAppUrl(uri.toString())) return false;
+                    if (request.isForMainFrame()) {
+                        openExternal(uri);
+                    }
                     return true;
+                }
+
+                @Override
+                public void onPageStarted(
+                    WebView view,
+                    String url,
+                    android.graphics.Bitmap favicon
+                ) {
+                    super.onPageStarted(view, url, favicon);
+                    pageTrusted = isTrustedAppUrl(url);
                 }
 
                 @Override
                 public void onPageFinished(WebView view, String url) {
                     super.onPageFinished(view, url);
-                    if (url != null && url.startsWith(APP_ORIGIN)) {
+                    pageTrusted = isTrustedAppUrl(url);
+                    if (pageTrusted) {
+                        pageFinishedOnce = true;
+                        flushDeferredEvent();
                         view.postDelayed(
                             MainActivity.this::registerNotificationPermission,
                             900L
@@ -267,6 +328,8 @@ public class MainActivity extends Activity {
                     runOnUiThread(
                         () -> {
                             if (destroyed) return;
+                            pageTrusted = false;
+                            pageFinishedOnce = false;
                             try {
                                 if (webView != null) {
                                     ViewGroup parent = (ViewGroup) webView.getParent();
@@ -276,7 +339,18 @@ public class MainActivity extends Activity {
                                 }
                             } catch (Exception ignored) {}
                             configureWebView();
-                            setContentView(webView);
+                            if (rootContainer != null) {
+                                rootContainer.removeAllViews();
+                                rootContainer.addView(
+                                    webView,
+                                    new FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                );
+                            } else {
+                                setContentView(webView);
+                            }
                             webView.loadUrl(APP_URL);
                         }
                     );
@@ -422,30 +496,62 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void clearWidgetBackgroundImage() {
-            try {
-                WidgetStyleHelper.widgetBgFile(MainActivity.this).delete();
-                WidgetStyleHelper.widgetBgSourceFile(MainActivity.this).delete();
-                WidgetStyleHelper.widgetBgDraftFile(MainActivity.this).delete();
-                WidgetDataStore.setWidgetBgEnabled(MainActivity.this, false);
-            } catch (Exception ignored) {
-            }
+            WebView view = webView;
+            if (destroyed || view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    Context appContext = getApplicationContext();
+                    submitTask(
+                        executor,
+                        () -> {
+                            synchronized (widgetFileLock) {
+                                try {
+                                    WidgetStyleHelper.widgetBgFile(appContext).delete();
+                                    WidgetStyleHelper.widgetBgSourceFile(appContext).delete();
+                                    WidgetStyleHelper.widgetBgDraftFile(appContext).delete();
+                                    WidgetDataStore.setWidgetCrop(appContext, 100, 0, 0);
+                                    WidgetDataStore.setWidgetBgEnabled(appContext, false);
+                                } catch (Exception ignored) {
+                                }
+                            }
+                        }
+                    );
+                }
+            );
         }
 
         @JavascriptInterface
         public void setWidgetAppearance(int bgOpacity, int scrimAlpha) {
-            WidgetDataStore.setWidgetAppearance(MainActivity.this, bgOpacity, scrimAlpha);
+            WebView view = webView;
+            if (destroyed || view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    Context appContext = getApplicationContext();
+                    submitTask(
+                        executor,
+                        () -> WidgetDataStore.setWidgetAppearance(appContext, bgOpacity, scrimAlpha)
+                    );
+                }
+            );
         }
 
         @JavascriptInterface
         public String getWidgetAppearance() {
-            return WidgetDataStore.getWidgetAppearanceJson(MainActivity.this);
+            if (destroyed || !pageTrusted) return "{}";
+            return WidgetDataStore.getWidgetAppearanceJson(getApplicationContext());
         }
 
         @JavascriptInterface
         public String getWidgetBackgroundPreview() {
-            java.io.File src = WidgetStyleHelper.widgetBgSourceFile(MainActivity.this);
-            if (src.exists()) return readWidgetImageDataUrl(src);
-            return readWidgetImageDataUrl(WidgetStyleHelper.widgetBgFile(MainActivity.this));
+            if (destroyed || !pageTrusted) return "";
+            Context appContext = getApplicationContext();
+            synchronized (widgetFileLock) {
+                java.io.File src = WidgetStyleHelper.widgetBgSourceFile(appContext);
+                if (src.exists()) return readWidgetImageDataUrlLocked(src);
+                return readWidgetImageDataUrlLocked(WidgetStyleHelper.widgetBgFile(appContext));
+            }
         }
 
         @JavascriptInterface
@@ -456,42 +562,136 @@ public class MainActivity extends Activity {
             int offsetX,
             int offsetY
         ) {
-            try {
-                java.io.File draft = WidgetStyleHelper.widgetBgDraftFile(MainActivity.this);
-                java.io.File source = WidgetStyleHelper.widgetBgSourceFile(MainActivity.this);
-                java.io.File target = WidgetStyleHelper.widgetBgFile(MainActivity.this);
-                if (draft.exists()) {
-                    copyFile(draft, source);
-                    draft.delete();
-                }
-                if (source.exists()) {
-                    renderCroppedWidgetBackground(
-                        source,
-                        target,
-                        scalePercent,
-                        offsetX,
-                        offsetY
+            WebView view = webView;
+            if (destroyed || view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    Context appContext = getApplicationContext();
+                    submitTask(
+                        executor,
+                        () -> {
+                            synchronized (widgetFileLock) {
+                                try {
+                                    java.io.File draft = WidgetStyleHelper.widgetBgDraftFile(appContext);
+                                    java.io.File source = WidgetStyleHelper.widgetBgSourceFile(appContext);
+                                    java.io.File target = WidgetStyleHelper.widgetBgFile(appContext);
+                                    if (draft.exists()) {
+                                        copyFile(draft, source);
+                                        draft.delete();
+                                    }
+                                    if (source.exists()) {
+                                        renderCroppedWidgetBackground(
+                                            source,
+                                            target,
+                                            scalePercent,
+                                            offsetX,
+                                            offsetY
+                                        );
+                                    }
+                                    WidgetDataStore.setWidgetCrop(appContext, scalePercent, offsetX, offsetY);
+                                    WidgetDataStore.setWidgetAppearance(appContext, bgOpacity, scrimAlpha);
+                                    if (target.exists()) {
+                                        WidgetDataStore.setWidgetBgEnabled(appContext, true);
+                                    }
+                                } catch (Exception ignored) {
+                                }
+                            }
+                        }
                     );
                 }
-                WidgetDataStore.setWidgetAppearance(MainActivity.this, bgOpacity, scrimAlpha);
-                if (target.exists()) {
-                    WidgetDataStore.setWidgetBgEnabled(MainActivity.this, true);
-                }
-            } catch (Exception ignored) {
-            }
+            );
         }
 
         @JavascriptInterface
         public void discardWidgetBackgroundDraft() {
-            try {
-                WidgetStyleHelper.widgetBgDraftFile(MainActivity.this).delete();
-            } catch (Exception ignored) {
-            }
+            WebView view = webView;
+            if (destroyed || view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    Context appContext = getApplicationContext();
+                    submitTask(
+                        executor,
+                        () -> {
+                            synchronized (widgetFileLock) {
+                                try {
+                                    WidgetStyleHelper.widgetBgDraftFile(appContext).delete();
+                                } catch (Exception ignored) {
+                                }
+                            }
+                        }
+                    );
+                }
+            );
         }
 
         @JavascriptInterface
         public void clearBackgroundMedia() {
-            submitTask(executor, () -> deleteBackgroundFiles(null));
+            WebView view = webView;
+            if (destroyed || view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    submitTask(executor, () -> deleteBackgroundFiles(null));
+                }
+            );
+        }
+
+        @JavascriptInterface
+        public void clearSessionCookies() {
+            WebView view = webView;
+            if (destroyed || view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    try {
+                        CookieManager manager = CookieManager.getInstance();
+                        manager.removeAllCookies(null);
+                        manager.flush();
+                    } catch (Exception ignored) {
+                    }
+                }
+            );
+        }
+
+        @JavascriptInterface
+        public void clearLocalNativeData() {
+            WebView view = webView;
+            if (destroyed || view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    try {
+                        CookieManager manager = CookieManager.getInstance();
+                        manager.removeAllCookies(null);
+                        manager.flush();
+                    } catch (Exception ignored) {
+                    }
+                    Context appContext = getApplicationContext();
+                    submitTask(
+                        executor,
+                        () -> {
+                            deleteBackgroundFiles(null);
+                            synchronized (widgetFileLock) {
+                                WidgetStyleHelper.widgetBgFile(appContext).delete();
+                                WidgetStyleHelper.widgetBgDraftFile(appContext).delete();
+                                WidgetStyleHelper.widgetBgSourceFile(appContext).delete();
+                            }
+                            WidgetDataStore.clearAll(appContext);
+                        }
+                    );
+                    submitSchedulerTask(
+                        () -> {
+                            FocusScheduler.replaceEvents(appContext, "[]");
+                            FocusNotificationDispatcher.cancel(
+                                appContext,
+                                CourseReminderReceiver.PINNED_TASK_NOTIFICATION_ID
+                            );
+                        }
+                    );
+                }
+            );
         }
 
         @JavascriptInterface
@@ -500,7 +700,7 @@ public class MainActivity extends Activity {
                 return false;
             }
             WebView view = webView;
-            if (destroyed || view == null) return false;
+            if (destroyed || view == null || !pageTrusted) return false;
             String safeName =
                 filename == null || filename.trim().isEmpty()
                     ? "gdut-schedule.ics"
@@ -509,14 +709,19 @@ public class MainActivity extends Activity {
                 () -> {
                     if (destroyed || !isTrustedPage()) return;
                     try {
-                        pendingIcsContent = content;
+                        File tempIcs = new File(getCacheDir(), "pending-export.ics");
+                        try (FileOutputStream fos = new FileOutputStream(tempIcs)) {
+                            fos.write(content.getBytes(StandardCharsets.UTF_8));
+                            fos.flush();
+                        }
+                        pendingIcsFilePath = tempIcs.getAbsolutePath();
                         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                         intent.addCategory(Intent.CATEGORY_OPENABLE);
                         intent.setType("text/calendar");
                         intent.putExtra(Intent.EXTRA_TITLE, safeName);
                         startActivityForResult(intent, EXPORT_ICS_REQUEST);
                     } catch (Exception ignored) {
-                        pendingIcsContent = null;
+                        pendingIcsFilePath = null;
                     }
                 }
             );
@@ -541,7 +746,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void requestFocusStatus(String requestId) {
-            if (requestId == null || !requestId.matches("focus-\\d{12,16}")) return;
+            if (requestId == null || !requestId.matches("focus-\\d{12,18}(?:-\\d{1,6})?")) return;
             WebView view = webView;
             if (view == null) return;
             view.post(
@@ -577,8 +782,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean showFocusTest() {
+            if (destroyed || !pageTrusted) return false;
             try {
-                return FocusScheduler.showTest(MainActivity.this);
+                return FocusScheduler.showTest(getApplicationContext());
             } catch (Exception ignored) {
                 return false;
             }
@@ -586,8 +792,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean showExamFocusTest() {
+            if (destroyed || !pageTrusted) return false;
             try {
-                return FocusScheduler.showExamTest(MainActivity.this);
+                return FocusScheduler.showExamTest(getApplicationContext());
             } catch (Exception ignored) {
                 return false;
             }
@@ -595,8 +802,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean showCourseDayFocusTest() {
+            if (destroyed || !pageTrusted) return false;
             try {
-                return FocusScheduler.showCourseDayTest(MainActivity.this);
+                return FocusScheduler.showCourseDayTest(getApplicationContext());
             } catch (Exception ignored) {
                 return false;
             }
@@ -604,8 +812,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean scheduleFocusTest() {
+            if (destroyed || !pageTrusted) return false;
             try {
-                return FocusScheduler.showTestDelayed(MainActivity.this);
+                return FocusScheduler.showTestDelayed(getApplicationContext());
             } catch (Exception ignored) {
                 return false;
             }
@@ -613,19 +822,35 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void cancelFocusTest() {
-            FocusScheduler.cancelTest(MainActivity.this);
+            WebView view = webView;
+            if (destroyed || view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    Context appContext = getApplicationContext();
+                    submitSchedulerTask(() -> FocusScheduler.cancelTest(appContext));
+                }
+            );
         }
 
         @JavascriptInterface
         public boolean pinTaskIsland(String eventJson) {
+            if (destroyed || !pageTrusted) return false;
             try {
-                if (eventJson == null || eventJson.trim().isEmpty()) return false;
+                if (eventJson == null || eventJson.trim().isEmpty() || eventJson.length() > 32_000) {
+                    return false;
+                }
                 JSONObject event = new JSONObject(eventJson);
-                return FocusNotificationDispatcher.showTimedNotice(
-                    MainActivity.this,
+                Context appContext = getApplicationContext();
+                boolean shown = FocusNotificationDispatcher.showTimedNotice(
+                    appContext,
                     event,
                     CourseReminderReceiver.PINNED_TASK_NOTIFICATION_ID
                 );
+                if (shown) {
+                    WidgetDataStore.setPinnedTaskId(appContext, event.optString("taskId", ""));
+                }
+                return shown;
             } catch (Exception ignored) {
                 return false;
             }
@@ -633,23 +858,52 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void unpinTaskIsland(String taskId) {
-            FocusNotificationDispatcher.cancel(
-                MainActivity.this,
-                CourseReminderReceiver.PINNED_TASK_NOTIFICATION_ID
+            WebView view = webView;
+            if (destroyed || view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    Context appContext = getApplicationContext();
+                    submitSchedulerTask(
+                        () -> {
+                            if (WidgetDataStore.clearPinnedTaskIfMatches(appContext, taskId)) {
+                                FocusNotificationDispatcher.cancel(
+                                    appContext,
+                                    CourseReminderReceiver.PINNED_TASK_NOTIFICATION_ID
+                                );
+                            }
+                        }
+                    );
+                }
             );
         }
 
         @JavascriptInterface
         public void syncWidgetData(String widgetJson) {
-            try {
-                WidgetDataStore.saveWidgetData(MainActivity.this, widgetJson);
-            } catch (Exception ignored) {}
+            if (widgetJson == null || widgetJson.length() > 500_000) return;
+            WebView view = webView;
+            if (destroyed || view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    Context appContext = getApplicationContext();
+                    submitTask(
+                        executor,
+                        () -> {
+                            try {
+                                WidgetDataStore.saveWidgetData(appContext, widgetJson);
+                            } catch (Exception ignored) {}
+                        }
+                    );
+                }
+            );
         }
 
         @JavascriptInterface
         public String consumeCompletedTaskIds() {
+            if (destroyed || !pageTrusted) return "[]";
             try {
-                return WidgetDataStore.consumeCompletedTaskIds(MainActivity.this);
+                return WidgetDataStore.consumeCompletedTaskIds(getApplicationContext());
             } catch (Exception ignored) {
                 return "[]";
             }
@@ -657,17 +911,49 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean openFocusSettings() {
+            if (destroyed || !pageTrusted) return false;
             try {
-                return FocusScheduler.openSettings(MainActivity.this);
+                return FocusScheduler.openSettings(getApplicationContext());
             } catch (Exception ignored) {
                 return false;
             }
         }
 
         @JavascriptInterface
-        public boolean openBackgroundSettings() {
+        public boolean openPromotedNotificationSettings() {
+            if (destroyed || !pageTrusted) return false;
             try {
-                return FocusScheduler.openBackgroundSettings(MainActivity.this);
+                return FocusScheduler.openPromotedNotificationSettings(getApplicationContext());
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean requestNotificationPermission() {
+            if (destroyed || !pageTrusted) return false;
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    if (shouldShowRequestPermissionRationale(
+                            android.Manifest.permission.POST_NOTIFICATIONS
+                        )) {
+                        runOnUiThread(MainActivity.this::registerNotificationPermission);
+                        return true;
+                    }
+                }
+                return FocusScheduler.openSettings(getApplicationContext());
+            } catch (Exception ignored) {
+                return FocusScheduler.openSettings(getApplicationContext());
+            }
+        }
+
+        @JavascriptInterface
+        public boolean openBackgroundSettings() {
+            if (destroyed || !pageTrusted) return false;
+            try {
+                return FocusScheduler.openBackgroundSettings(getApplicationContext());
             } catch (Exception ignored) {
                 return false;
             }
@@ -675,8 +961,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean openExactAlarmSettings() {
+            if (destroyed || !pageTrusted) return false;
             try {
-                return FocusScheduler.openExactAlarmSettings(MainActivity.this);
+                return FocusScheduler.openExactAlarmSettings(getApplicationContext());
             } catch (Exception ignored) {
                 return false;
             }
@@ -684,8 +971,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean openBatterySettings() {
+            if (destroyed || !pageTrusted) return false;
             try {
-                return FocusScheduler.openBatterySettings(MainActivity.this);
+                return FocusScheduler.openBatterySettings(getApplicationContext());
             } catch (Exception ignored) {
                 return false;
             }
@@ -751,7 +1039,7 @@ public class MainActivity extends Activity {
                                     week = weekTask.get(35, TimeUnit.SECONDS);
                                 } catch (TimeoutException | ExecutionException ignored) {
                                     weekTask.cancel(true);
-                                    week = 9;
+                                    week = estimateWeekForSemester(semester);
                                 }
                                 final int resolvedWeek = week;
                                 calendarTask = parallelRequestExecutor.submit(
@@ -759,6 +1047,9 @@ public class MainActivity extends Activity {
                                 );
                                 String full = fullTask.get(35, TimeUnit.SECONDS);
                                 String calendar = calendarTask.get(35, TimeUnit.SECONDS);
+                                if (isHtmlResponse(full) || isHtmlResponse(calendar)) {
+                                    throw new IllegalStateException(SESSION_EXPIRED_MESSAGE);
+                                }
                                 JSONObject response = new JSONObject();
                                 response.put("full", full);
                                 response.put("calendar", calendar);
@@ -812,9 +1103,7 @@ public class MainActivity extends Activity {
                                         EXAM_API,
                                         "xnxqdm=" + semester + "&page=" + page + "&rows=50"
                                     );
-                                    JSONObject pageData = new JSONObject(
-                                        response.replace("\uFEFF", "").trim()
-                                    );
+                                    JSONObject pageData = parseJsonObjectResponse(response);
                                     int reportedTotal = pageData.optInt("total", -1);
                                     if (reportedTotal >= 0) total = reportedTotal;
                                     JSONArray pageRows = pageData.optJSONArray("rows");
@@ -876,9 +1165,7 @@ public class MainActivity extends Activity {
                                         "xnxqdm=&jhlxdm=&page=" + page +
                                             "&rows=50&sort=xf&order=desc"
                                     );
-                                    JSONObject pageData = new JSONObject(
-                                        response.replace("\uFEFF", "").trim()
-                                    );
+                                    JSONObject pageData = parseJsonObjectResponse(response);
                                     int reportedTotal = pageData.optInt("total", -1);
                                     if (reportedTotal >= 0) total = reportedTotal;
                                     JSONArray pageRows = pageData.optJSONArray("rows");
@@ -1003,7 +1290,9 @@ public class MainActivity extends Activity {
             if (!temp.renameTo(target)) {
                 throw new IllegalStateException("无法保存背景文件");
             }
-            deleteBackgroundFiles(target);
+            if (pageFinishedOnce) {
+                deleteBackgroundFiles(target);
+            }
             dispatchBackgroundMediaSuccess(
                 requestId,
                 mediaType,
@@ -1149,17 +1438,19 @@ public class MainActivity extends Activity {
         dispatchWidgetBackgroundEvent(requestId, success, message, null);
     }
 
-    private String readWidgetImageDataUrl(java.io.File file) {
+    private String readWidgetImageDataUrlLocked(java.io.File file) {
         if (file == null || !file.exists()) return "";
-        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
-            byte[] bytes = new byte[(int) file.length()];
-            int offset = 0;
-            while (offset < bytes.length) {
-                int read = fis.read(bytes, offset, bytes.length - offset);
-                if (read < 0) break;
-                offset += read;
+        try (
+            java.io.FileInputStream fis = new java.io.FileInputStream(file);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream()
+        ) {
+            byte[] buf = new byte[8192];
+            int read;
+            while ((read = fis.read(buf)) > 0) {
+                baos.write(buf, 0, read);
             }
-            return "data:image/jpeg;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP);
+            return "data:image/jpeg;base64,"
+                + android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP);
         } catch (Exception ignored) {
             return "";
         }
@@ -1225,8 +1516,32 @@ public class MainActivity extends Activity {
         }
     }
 
+    private int readExifRotationDegrees(Uri source) {
+        try (InputStream is = getContentResolver().openInputStream(source)) {
+            if (is == null) return 0;
+            ExifInterface exif = new ExifInterface(is);
+            int orientation = exif.getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            );
+            switch (orientation) {
+                case ExifInterface.ORIENTATION_ROTATE_90:
+                    return 90;
+                case ExifInterface.ORIENTATION_ROTATE_180:
+                    return 180;
+                case ExifInterface.ORIENTATION_ROTATE_270:
+                    return 270;
+                default:
+                    return 0;
+            }
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
     private void importWidgetBackgroundImage(String requestId, Uri source) {
         try {
+            int rotationDegrees = readExifRotationDegrees(source);
             android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             try (InputStream is = getContentResolver().openInputStream(source)) {
@@ -1259,6 +1574,23 @@ public class MainActivity extends Activity {
                 dispatchWidgetBackgroundEvent(requestId, false, "图片解码失败");
                 return;
             }
+            if (rotationDegrees != 0) {
+                android.graphics.Matrix rotMatrix = new android.graphics.Matrix();
+                rotMatrix.postRotate(rotationDegrees);
+                android.graphics.Bitmap rotated = android.graphics.Bitmap.createBitmap(
+                    decoded,
+                    0,
+                    0,
+                    decoded.getWidth(),
+                    decoded.getHeight(),
+                    rotMatrix,
+                    true
+                );
+                if (rotated != decoded) {
+                    decoded.recycle();
+                    decoded = rotated;
+                }
+            }
             int w = decoded.getWidth();
             int h = decoded.getHeight();
             int curMax = Math.max(w, h);
@@ -1273,14 +1605,17 @@ public class MainActivity extends Activity {
                 );
                 if (finalBmp != decoded) decoded.recycle();
             }
-            java.io.File outFile = WidgetStyleHelper.widgetBgDraftFile(this);
-            try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                finalBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, fos);
-                fos.flush();
-            } finally {
-                finalBmp.recycle();
+            String previewUrl;
+            synchronized (widgetFileLock) {
+                java.io.File outFile = WidgetStyleHelper.widgetBgDraftFile(this);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    finalBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, fos);
+                    fos.flush();
+                } finally {
+                    finalBmp.recycle();
+                }
+                previewUrl = readWidgetImageDataUrlLocked(outFile);
             }
-            String previewUrl = readWidgetImageDataUrl(outFile);
             dispatchWidgetBackgroundEvent(requestId, true, null, previewUrl);
         } catch (Exception error) {
             dispatchWidgetBackgroundEvent(
@@ -1291,12 +1626,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void flushDeferredEvent() {
+        String eventName = deferredEventName;
+        JSONObject detail = deferredEventDetail;
+        deferredEventName = null;
+        deferredEventDetail = null;
+        if (eventName != null && detail != null) {
+            dispatchCustomEvent(eventName, detail);
+        }
+    }
+
     private void dispatchCustomEvent(String eventName, JSONObject detail) {
         WebView view = webView;
-        if (view == null) return;
+        if (destroyed || view == null) return;
         view.post(
             () -> {
-                if (webView == null || !isTrustedPage()) return;
+                if (destroyed || webView == null) return;
+                if (!pageFinishedOnce) {
+                    deferredEventName = eventName;
+                    deferredEventDetail = detail;
+                    return;
+                }
+                if (!isTrustedPage()) return;
                 try {
                     String script =
                         "window.dispatchEvent(new CustomEvent(" +
@@ -1311,9 +1662,56 @@ public class MainActivity extends Activity {
         );
     }
 
+    private static boolean isTrustedAppUrl(String url) {
+        if (url == null || url.isEmpty() || url.contains("..")) return false;
+        int end = url.length();
+        int q = url.indexOf('?');
+        int h = url.indexOf('#');
+        if (q >= 0 && q < end) end = q;
+        if (h >= 0 && h < end) end = h;
+        String base = url.substring(0, end);
+        return APP_URL.equals(base);
+    }
+
     private boolean isTrustedPage() {
         String current = webView == null ? null : webView.getUrl();
-        return current != null && current.startsWith(APP_ORIGIN);
+        return isTrustedAppUrl(current);
+    }
+
+    private static int estimateWeekForSemester(String semester) {
+        java.util.Calendar base = java.util.Calendar.getInstance();
+        base.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        base.set(java.util.Calendar.MINUTE, 0);
+        base.set(java.util.Calendar.SECOND, 0);
+        base.set(java.util.Calendar.MILLISECOND, 0);
+        if (semester != null && semester.matches("\\d{6}")) {
+            int year = Integer.parseInt(semester.substring(0, 4));
+            String term = semester.substring(4, 6);
+            if ("02".equals(term)) {
+                base.set(year + 1, java.util.Calendar.MARCH, 1);
+            } else {
+                base.set(year, java.util.Calendar.SEPTEMBER, 1);
+            }
+        } else {
+            base.set(java.util.Calendar.MONTH, java.util.Calendar.SEPTEMBER);
+            base.set(java.util.Calendar.DAY_OF_MONTH, 1);
+        }
+        int baseDow = base.get(java.util.Calendar.DAY_OF_WEEK);
+        int baseOffset = (baseDow == java.util.Calendar.SUNDAY) ? 6 : (baseDow - java.util.Calendar.MONDAY);
+        base.add(java.util.Calendar.DAY_OF_MONTH, -baseOffset);
+
+        java.util.Calendar today = java.util.Calendar.getInstance();
+        today.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        today.set(java.util.Calendar.MINUTE, 0);
+        today.set(java.util.Calendar.SECOND, 0);
+        today.set(java.util.Calendar.MILLISECOND, 0);
+        int todayDow = today.get(java.util.Calendar.DAY_OF_WEEK);
+        int todayOffset = (todayDow == java.util.Calendar.SUNDAY) ? 6 : (todayDow - java.util.Calendar.MONDAY);
+        today.add(java.util.Calendar.DAY_OF_MONTH, -todayOffset);
+
+        long diffDays = Math.round((today.getTimeInMillis() - base.getTimeInMillis()) / 86_400_000.0);
+        int week = (int) Math.floor(diffDays / 7.0) + 1;
+        return Math.max(1, Math.min(20, week));
     }
 
     private int currentWeek(String semester) {
@@ -1322,9 +1720,9 @@ public class MainActivity extends Activity {
             Matcher matcher = DEFAULT_WEEK.matcher(page);
             if (matcher.find()) return Integer.parseInt(matcher.group(1));
         } catch (Exception ignored) {
-            // Fall through to the week shown by the school at the verified setup date.
+            // Fall through to an academic calendar estimate for the active semester.
         }
-        return 9;
+        return estimateWeekForSemester(semester);
     }
 
     private void postEvent(String requestId, boolean success, String text, String message) {
@@ -1346,7 +1744,9 @@ public class MainActivity extends Activity {
             else detail.put("message", message);
 
             String script =
-                "window.dispatchEvent(new CustomEvent('" + eventName + "',{detail:JSON.parse(" +
+                "window.dispatchEvent(new CustomEvent(" +
+                    JSONObject.quote(eventName) +
+                    ",{detail:JSON.parse(" +
                     JSONObject.quote(detail.toString()) +
                     ")}));";
             WebView view = webView;
@@ -1370,10 +1770,32 @@ public class MainActivity extends Activity {
         return request(address, "POST", body);
     }
 
+    private static boolean isHtmlResponse(String response) {
+        if (response == null) return false;
+        String trimmed = response.replace("\uFEFF", "").trim();
+        if (trimmed.isEmpty()) return false;
+        if (trimmed.startsWith("<")) return true;
+        String lower = trimmed.substring(0, Math.min(trimmed.length(), 256))
+            .toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("<!doctype") || lower.contains("<html");
+    }
+
+    private static JSONObject parseJsonObjectResponse(String response) throws Exception {
+        if (isHtmlResponse(response)) {
+            throw new IllegalStateException(SESSION_EXPIRED_MESSAGE);
+        }
+        String trimmed = response == null ? "" : response.replace("\uFEFF", "").trim();
+        try {
+            return new JSONObject(trimmed);
+        } catch (Exception error) {
+            throw new IllegalStateException(SESSION_EXPIRED_MESSAGE);
+        }
+    }
+
     private String request(String address, String method, String body) throws Exception {
         String cookie = CookieManager.getInstance().getCookie(BASE_URL + "/");
         if (cookie == null || cookie.isEmpty()) {
-            throw new IllegalStateException("尚未登录学校统一认证");
+            throw new IllegalStateException(SESSION_EXPIRED_MESSAGE);
         }
 
         String currentUrl = address;
@@ -1382,7 +1804,7 @@ public class MainActivity extends Activity {
             URL target = new URL(currentUrl);
             if (!"https".equalsIgnoreCase(target.getProtocol())
                 || !"jxfw.gdut.edu.cn".equalsIgnoreCase(target.getHost())) {
-                throw new IllegalStateException("登录已失效，请重新登录");
+                throw new IllegalStateException(SESSION_EXPIRED_MESSAGE);
             }
 
             HttpURLConnection connection = (HttpURLConnection) target.openConnection();
@@ -1408,15 +1830,16 @@ public class MainActivity extends Activity {
                 }
 
                 int status = connection.getResponseCode();
+                cookie = mergeResponseCookies(cookie, connection);
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                     String location = connection.getHeaderField("Location");
                     if (location == null || location.isEmpty()) {
-                        throw new IllegalStateException("登录已失效，请重新登录");
+                        throw new IllegalStateException(SESSION_EXPIRED_MESSAGE);
                     }
                     URL resolved = new URL(target, location);
                     if (!"https".equalsIgnoreCase(resolved.getProtocol())
                         || !"jxfw.gdut.edu.cn".equalsIgnoreCase(resolved.getHost())) {
-                        throw new IllegalStateException("登录已失效，请重新登录");
+                        throw new IllegalStateException(SESSION_EXPIRED_MESSAGE);
                     }
                     currentUrl = resolved.toString();
                     if (status == 303 || status == 302 || status == 301) {
@@ -1437,14 +1860,23 @@ public class MainActivity extends Activity {
                     new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
                     char[] buffer = new char[4096];
                     int read;
-                    while ((read = reader.read(buffer)) != -1) output.append(buffer, 0, read);
+                    while ((read = reader.read(buffer)) != -1) {
+                        if (output.length() + read > MAX_RESPONSE_CHARS) {
+                            throw new IllegalStateException("教务系统返回数据过大");
+                        }
+                        output.append(buffer, 0, read);
+                    }
                 }
 
                 String result = output.toString();
                 if (status >= 400) throw new IllegalStateException("教务系统返回 HTTP " + status);
                 if (result.isEmpty()) throw new IllegalStateException("教务系统返回空响应");
-                if (result.contains("统一身份认证") || result.contains("login!welcome")) {
-                    throw new IllegalStateException("登录已失效，请重新登录");
+                if (
+                    result.contains("统一身份认证")
+                        || result.contains("login!welcome")
+                        || result.contains("authserver.gdut.edu.cn")
+                ) {
+                    throw new IllegalStateException(SESSION_EXPIRED_MESSAGE);
                 }
                 return result;
             } finally {
@@ -1454,14 +1886,37 @@ public class MainActivity extends Activity {
         throw new IllegalStateException("教务系统重定向次数过多");
     }
 
+    static String mergeResponseCookies(String existingCookie, HttpURLConnection connection) {
+        if (connection == null) return existingCookie;
+        Map<String, List<String>> headers = connection.getHeaderFields();
+        if (headers == null) return existingCookie;
+        List<String> setCookies = null;
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+            if ("Set-Cookie".equalsIgnoreCase(entry.getKey())) {
+                setCookies = entry.getValue();
+                break;
+            }
+        }
+        if (setCookies == null || setCookies.isEmpty()) return existingCookie;
+        CookieManager manager = CookieManager.getInstance();
+        for (String header : setCookies) {
+            if (header == null || header.trim().isEmpty()) continue;
+            try {
+                manager.setCookie(BASE_URL + "/", header);
+            } catch (Exception ignored) {}
+        }
+        String refreshed = manager.getCookie(BASE_URL + "/");
+        return refreshed != null && !refreshed.isEmpty() ? refreshed : existingCookie;
+    }
+
     private void dispatchLoginEvent(String eventName) {
-        if (webView == null) return;
-        webView.post(
+        WebView view = webView;
+        if (destroyed || view == null) return;
+        view.post(
             () -> {
-                if (webView == null) return;
-                if (!isTrustedPage()) return;
+                if (destroyed || webView == null || !isTrustedPage()) return;
                 webView.evaluateJavascript(
-                    "window.dispatchEvent(new CustomEvent('" + eventName + "'));",
+                    "window.dispatchEvent(new CustomEvent(" + JSONObject.quote(eventName) + "));",
                     null
                 );
             }
@@ -1517,25 +1972,56 @@ public class MainActivity extends Activity {
             return;
         }
         if (requestCode == EXPORT_ICS_REQUEST) {
-            String ics = pendingIcsContent;
-            pendingIcsContent = null;
-            if (resultCode != RESULT_OK || data == null || data.getData() == null || ics == null) {
+            String icsPath = pendingIcsFilePath;
+            pendingIcsFilePath = null;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || icsPath == null) {
+                if (icsPath != null) new File(icsPath).delete();
                 return;
             }
             Uri target = data.getData();
             submitTask(
                 executor,
                 () -> {
-                    try (OutputStream output = getContentResolver().openOutputStream(target)) {
-                        if (output != null) {
-                            output.write(ics.getBytes(StandardCharsets.UTF_8));
-                            output.flush();
+                    File src = new File(icsPath);
+                    try {
+                        if (!src.exists()) return;
+                        try (
+                            InputStream input = new java.io.FileInputStream(src);
+                            OutputStream output = getContentResolver().openOutputStream(target, "wt")
+                        ) {
+                            if (output != null) {
+                                byte[] buf = new byte[8192];
+                                int read;
+                                while ((read = input.read(buf)) > 0) {
+                                    output.write(buf, 0, read);
+                                }
+                                output.flush();
+                            }
                         }
                     } catch (Exception ignored) {
+                    } finally {
+                        src.delete();
                     }
                 }
             );
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent != null) {
+            setIntent(intent);
+        }
+        WebView view = webView;
+        if (destroyed || view == null || !pageTrusted || !pageFinishedOnce) return;
+        if (WidgetDataStore.hasCompletedTaskIds(this)) {
+            view.evaluateJavascript(
+                "window.onNativeTasksUpdated && window.onNativeTasksUpdated();",
+                null
+            );
+        }
+        notifyFocusStatusChanged();
     }
 
     @Override
@@ -1551,8 +2037,37 @@ public class MainActivity extends Activity {
                 null
             );
         }
+        if (pageTrusted && pageFinishedOnce) {
+            notifyFocusStatusChanged();
+        }
         view.removeCallbacks(resumeRestoreTask);
         view.postDelayed(resumeRestoreTask, 2000L);
+    }
+
+    private void notifyFocusStatusChanged() {
+        WebView view = webView;
+        if (destroyed || view == null || !pageTrusted || !pageFinishedOnce) return;
+        view.post(
+            () -> {
+                if (destroyed || webView == null || !isTrustedPage()) return;
+                webView.evaluateJavascript(
+                    "window.onNativeFocusResume && window.onNativeFocusResume();",
+                    null
+                );
+            }
+        );
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+        int requestCode,
+        String[] permissions,
+        int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 3102) {
+            notifyFocusStatusChanged();
+        }
     }
 
     @Override
@@ -1560,33 +2075,58 @@ public class MainActivity extends Activity {
         WebView view = webView;
         if (view != null) {
             view.removeCallbacks(resumeRestoreTask);
+            view.onPause();
         }
         super.onPause();
     }
 
-    @Override
-    public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
+    private void handleBackNavigation() {
+        if (destroyed || isFinishing() || isDestroyed()) return;
+        WebView view = webView;
+        if (view != null && view.canGoBack()) {
+            view.goBack();
             return;
         }
-        if (webView != null) {
-            webView.evaluateJavascript(
+        if (view != null) {
+            view.evaluateJavascript(
                 "(function(){return Boolean(window.__gdutHandleBack && window.__gdutHandleBack());})()",
                 value -> {
                     if (!"true".equals(value)) {
-                        runOnUiThread(() -> MainActivity.super.onBackPressed());
+                        runOnUiThread(
+                            () -> {
+                                if (destroyed || isFinishing() || isDestroyed()) return;
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    finish();
+                                } else {
+                                    MainActivity.super.onBackPressed();
+                                }
+                            }
+                        );
                     }
                 }
             );
             return;
         }
-        super.onBackPressed();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            finish();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleBackNavigation();
     }
 
     @Override
     protected void onDestroy() {
         destroyed = true;
+        pageTrusted = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            Api33Back.unregister(this, backInvokedCallback);
+            backInvokedCallback = null;
+        }
         WebView view = webView;
         if (view != null) {
             view.removeCallbacks(resumeRestoreTask);
@@ -1598,9 +2138,52 @@ public class MainActivity extends Activity {
             webView.stopLoading();
             webView.setWebViewClient(null);
             webView.removeJavascriptInterface("GDUTSchedule");
+            ViewGroup parent = (ViewGroup) webView.getParent();
+            if (parent != null) parent.removeView(webView);
             webView.destroy();
             webView = null;
         }
         super.onDestroy();
+    }
+
+    private static final class Api33Back {
+        static Object register(Activity activity, Runnable onBack) {
+            OnBackInvokedCallback callback = onBack::run;
+            activity
+                .getOnBackInvokedDispatcher()
+                .registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    callback
+                );
+            return callback;
+        }
+
+        static void unregister(Activity activity, Object token) {
+            if (token instanceof OnBackInvokedCallback) {
+                activity
+                    .getOnBackInvokedDispatcher()
+                    .unregisterOnBackInvokedCallback((OnBackInvokedCallback) token);
+            }
+        }
+    }
+
+    private static final class Api35Insets {
+        static void apply(View root) {
+            root.setOnApplyWindowInsetsListener(
+                (view, insets) -> {
+                    Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                    );
+                    Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                    view.setPadding(
+                        bars.left,
+                        bars.top,
+                        bars.right,
+                        Math.max(bars.bottom, ime.bottom)
+                    );
+                    return WindowInsets.CONSUMED;
+                }
+            );
+        }
     }
 }

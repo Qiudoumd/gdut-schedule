@@ -94,8 +94,8 @@ export function renderGrades() {
   const connected =
     state.authenticated ||
     state.gradeAuthenticated ||
-    state.exams.length > 0 ||
-    state.courses.length > 0;
+    state.officialExams.length > 0 ||
+    state.schoolCourses.length > 0;
   const loginError = /登录|认证|会话/.test(state.gradeError);
   const hasGpa = Number.isFinite(summary.cumulative.gpa);
 
@@ -139,7 +139,7 @@ export function renderGrades() {
   } else {
     statusText =
       `共 ${summary.semesterCount} 个学期、${summary.courseCount} 门课程；` +
-      `累计绩点按 ${summary.cumulative.credits.toFixed(1)} 学分加权。`;
+      `累计绩点按 ${formatGradeCredit(summary.cumulative.credits)} 学分加权。`;
   }
 
   elements.gradeState.textContent = statusText;

@@ -37,7 +37,9 @@ final class NativeLiveUpdateNotification {
             detail,
             course,
             joinNonEmpty(timeLabel, room),
-            "course"
+            "course",
+            event.optBoolean("silent", false),
+            event
         );
     }
 
@@ -103,9 +105,13 @@ final class NativeLiveUpdateNotification {
             if (Build.VERSION.SDK_INT >= 36) {
                 Boolean promoted = FocusNotificationDispatcher.canPostPromoted(context);
                 if (Boolean.TRUE.equals(promoted)) {
+                    boolean useProgress = "course".equals(kind);
+                    int progress = useProgress ? computeCountdownProgress(event) : 0;
                     FocusNotificationDispatcher.Api36.applyPromoted(
                         builder,
-                        chipText(chipLeft, chipRight)
+                        chipText(chipLeft, chipRight),
+                        useProgress,
+                        progress
                     );
                 }
             }
@@ -137,6 +143,17 @@ final class NativeLiveUpdateNotification {
         if (text.isEmpty()) return "课程提醒";
         if (text.length() <= CHIP_MAX_CHARS) return text;
         return text.substring(0, CHIP_MAX_CHARS - 1) + "…";
+    }
+
+    private static int computeCountdownProgress(JSONObject event) {
+        if (event == null) return 0;
+        long startAt = event.optLong("startAt", 0);
+        long notifyAt = event.optLong("notifyAt", startAt > 0 ? startAt - 30L * 60L * 1000L : 0);
+        if (startAt <= notifyAt) return 100;
+        long now = System.currentTimeMillis();
+        if (now <= notifyAt) return 0;
+        if (now >= startAt) return 100;
+        return (int) Math.max(0L, Math.min(100L, ((now - notifyAt) * 100L) / (startAt - notifyAt)));
     }
 
     private static String countdownLabel(long startAt, long now) {

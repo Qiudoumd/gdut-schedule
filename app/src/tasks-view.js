@@ -3,10 +3,11 @@ import {
   closeDialog,
   elements,
   openDialog,
-  setPickerInputValue,
   state,
   toast,
 } from "./app-core.js";
+import { setPickerInputValue } from "./picker.js";
+import { examCountdown } from "./exams.js";
 import { escapeHtml, localDateKey, parseDateKey } from "./schedule.js";
 import {
   TASKS_STORAGE_KEY,
@@ -38,9 +39,17 @@ export function saveTasksToStorage(tasks) {
   }
 }
 
+export function ensureTasksLoaded() {
+  if (!state.tasksLoaded) {
+    state.tasks = loadTasksFromStorage();
+    state.tasksLoaded = true;
+  }
+}
+
 export function syncNativeCompletedTasks() {
   const api = window.GDUTSchedule;
   if (!api?.consumeCompletedTaskIds) return false;
+  ensureTasksLoaded();
   try {
     const raw = api.consumeCompletedTaskIds();
     if (!raw) return false;
@@ -49,13 +58,22 @@ export function syncNativeCompletedTasks() {
     const idSet = new Set(ids.map(String));
     let changed = false;
     const now = Date.now();
+    const unpinnedIds = [];
     state.tasks = (state.tasks || []).map((task) => {
       if (!idSet.has(String(task.id)) || task.done) return task;
       changed = true;
+      if (task.pinnedToIsland) unpinnedIds.push(String(task.id));
       return { ...task, done: true, doneAt: now, pinnedToIsland: false, updatedAt: now };
     });
     if (changed) {
       saveTasksToStorage(state.tasks);
+      for (const taskId of unpinnedIds) {
+        try {
+          api.unpinTaskIsland?.(taskId);
+        } catch {
+          // Ignore
+        }
+      }
     }
     return changed;
   } catch {
@@ -96,7 +114,10 @@ export function switchScheduleSubTab(tab) {
 
 export function updateScheduleSubTabBadges() {
   const pendingTasks = (state.tasks || []).filter((t) => !t.done).length;
-  const upcomingExams = (state.exams || []).length;
+  const now = new Date();
+  const upcomingExams = (state.exams || []).filter(
+    (exam) => !examCountdown(exam, now).ended,
+  ).length;
   if (elements.examSubtabBadge) {
     elements.examSubtabBadge.textContent = String(upcomingExams);
   }
@@ -280,12 +301,14 @@ export function handleTaskSubmit(event) {
       }
     }
   }
+  const wasEditing = Boolean(state.editingTaskId);
+  state.editingTaskId = null;
   appActions.syncFocusSchedule();
   appActions.syncWidgetSnapshot?.();
   appActions.render();
   renderTasks();
   closeDialog(elements.taskDialog);
-  toast(state.editingTaskId ? "事项已更新" : "事项已保存");
+  toast(wasEditing ? "事项已更新" : "事项已保存");
 }
 
 function toggleTaskDone(taskId) {
@@ -305,7 +328,7 @@ function toggleTaskDone(taskId) {
       : t,
   );
   saveTasksToStorage(state.tasks);
-  if (nextDone) {
+  if (nextDone && target.pinnedToIsland) {
     try {
       window.GDUTSchedule?.unpinTaskIsland?.(String(taskId));
     } catch {
@@ -323,6 +346,9 @@ function togglePinTaskIsland(taskId) {
   const target = (state.tasks || []).find((t) => t.id === taskId);
   if (!target || target.done) return;
   const willPin = !target.pinnedToIsland;
+  const previousPinned = new Map(
+    (state.tasks || []).map((t) => [t.id, Boolean(t.pinnedToIsland)]),
+  );
   state.tasks = (state.tasks || []).map((t) => ({
     ...t,
     pinnedToIsland: t.id === taskId ? willPin : false,
@@ -333,7 +359,19 @@ function togglePinTaskIsland(taskId) {
       const payload = buildPinnedTaskIslandPayload(
         state.tasks.find((t) => t.id === taskId),
       );
-      if (payload) window.GDUTSchedule?.pinTaskIsland?.(JSON.stringify(payload));
+      if (payload && window.GDUTSchedule?.pinTaskIsland) {
+        const ok = window.GDUTSchedule.pinTaskIsland(JSON.stringify(payload));
+        if (ok === false) {
+          state.tasks = (state.tasks || []).map((t) => ({
+            ...t,
+            pinnedToIsland: Boolean(previousPinned.get(t.id)),
+          }));
+          saveTasksToStorage(state.tasks);
+          toast("无法挂上灵动岛，请检查系统通知权限");
+          renderTasks();
+          return;
+        }
+      }
       toast("已静默挂上灵动岛盯办");
     } else {
       window.GDUTSchedule?.unpinTaskIsland?.(String(taskId));
@@ -350,10 +388,12 @@ function deleteTask(taskId) {
   if (!target) return;
   state.tasks = (state.tasks || []).filter((t) => t.id !== taskId);
   saveTasksToStorage(state.tasks);
-  try {
-    window.GDUTSchedule?.unpinTaskIsland?.(String(taskId));
-  } catch {
-    // Ignore
+  if (target.pinnedToIsland) {
+    try {
+      window.GDUTSchedule?.unpinTaskIsland?.(String(taskId));
+    } catch {
+      // Ignore
+    }
   }
   appActions.syncFocusSchedule();
   appActions.syncWidgetSnapshot?.();
