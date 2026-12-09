@@ -4,8 +4,7 @@ import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.Context;
-import android.content.Intent;
-import android.net.Uri;
+import android.os.Build;
 import android.widget.RemoteViews;
 
 import org.json.JSONArray;
@@ -13,12 +12,20 @@ import org.json.JSONObject;
 
 public class ThreeModuleLargeWidgetProvider extends AppWidgetProvider {
     @Override
+    public void onEnabled(Context context) {
+        super.onEnabled(context);
+        FocusScheduler.scheduleNextMidnightWidgetRefresh(context);
+    }
+
+    @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         if (appWidgetIds == null) return;
         for (int appWidgetId : appWidgetIds) {
             updateWidget(context, manager, appWidgetId);
         }
         notifyDataChanged(context, manager, appWidgetIds);
+        WidgetDataStore.recordWidgetRendered(context);
+        FocusScheduler.scheduleNextMidnightWidgetRefresh(context);
     }
 
     static void updateWidget(Context context, AppWidgetManager manager, int appWidgetId) {
@@ -57,31 +64,38 @@ public class ThreeModuleLargeWidgetProvider extends AppWidgetProvider {
         WidgetStyleHelper.applyRowBackground(context, views, R.id.widget_3l_tomorrow_empty_bg);
         WidgetStyleHelper.applyRowBackground(context, views, R.id.widget_3l_ddl_empty_bg);
 
-        bindList(
+        JSONArray tasks = data.optJSONArray("tasks");
+        WidgetListService.bindCollection(
             context,
             views,
             appWidgetId,
             R.id.widget_3l_today_list,
             R.id.widget_3l_today_empty,
             WidgetListService.SECTION_TODAY,
+            false,
+            today,
             ThreeModuleCompactWidgetProvider.courseTemplatePendingIntent(context, appWidgetId, 3)
         );
-        bindList(
+        WidgetListService.bindCollection(
             context,
             views,
             appWidgetId,
             R.id.widget_3l_tomorrow_list,
             R.id.widget_3l_tomorrow_empty,
             WidgetListService.SECTION_TOMORROW,
+            false,
+            tomorrow,
             ThreeModuleCompactWidgetProvider.courseTemplatePendingIntent(context, appWidgetId, 4)
         );
-        bindList(
+        WidgetListService.bindCollection(
             context,
             views,
             appWidgetId,
             R.id.widget_3l_ddl_list,
             R.id.widget_3l_ddl_empty,
             WidgetListService.SECTION_TASKS,
+            false,
+            tasks,
             ThreeModuleCompactWidgetProvider.taskTemplatePendingIntent(
                 context,
                 appWidgetId,
@@ -93,30 +107,10 @@ public class ThreeModuleLargeWidgetProvider extends AppWidgetProvider {
     }
 
     static void notifyDataChanged(Context context, AppWidgetManager manager, int[] appWidgetIds) {
+        if (Build.VERSION.SDK_INT >= 31) return;
         if (appWidgetIds == null || appWidgetIds.length == 0) return;
         manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_3l_today_list);
         manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_3l_tomorrow_list);
         manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_3l_ddl_list);
-    }
-
-    private static void bindList(
-        Context context,
-        RemoteViews views,
-        int appWidgetId,
-        int listId,
-        int emptyId,
-        String section,
-        PendingIntent templatePi
-    ) {
-        Intent serviceIntent = new Intent(context, WidgetListService.class);
-        serviceIntent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId);
-        serviceIntent.putExtra(WidgetListService.EXTRA_SECTION, section);
-        serviceIntent.putExtra(WidgetListService.EXTRA_COMPACT, false);
-        serviceIntent.setData(
-            Uri.parse("gdutwidget://list/" + appWidgetId + "/" + section + "/large")
-        );
-        views.setRemoteAdapter(listId, serviceIntent);
-        views.setEmptyView(listId, emptyId);
-        views.setPendingIntentTemplate(listId, templatePi);
     }
 }

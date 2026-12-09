@@ -1322,16 +1322,31 @@ test("permission guide exposes 4 required background checks, OEM intents, Scheme
   assert.match(`focus-${Date.now()}001`, javaRegex);
 
   // Midnight widget auto-refresh works offline across the whole semester without opening the app.
-  const [receiver, boot] = await Promise.all([
+  const [receiver, boot, widgetJob, motionCss, motionJs] = await Promise.all([
     read("native-android/src/edu/gdut/schedule/CourseReminderReceiver.java"),
     read("native-android/src/edu/gdut/schedule/BootReceiver.java"),
+    read("native-android/src/edu/gdut/schedule/WidgetRefreshJobService.java"),
+    read("app/src/ui-tests/material-motion.css"),
+    read("app/src/ui-tests/material-motion.js"),
   ]);
   assert.match(app, /coursesByDate:\s*compactCoursesByDate/);
   assert.match(app, /anchorDateKey/);
   assert.match(widgetStore, /optJSONObject\("coursesByDate"\)/);
   assert.match(widgetStore, /computeWeekLabel/);
+  assert.match(widgetStore, /needsPeriodicRefresh/);
+  assert.match(widgetList, /RemoteViews\.RemoteCollectionItems\.Builder/);
+  assert.match(widgetJob, /class WidgetRefreshJobService extends JobService/);
+  assert.match(manifest, /WidgetRefreshJobService/);
+  assert.match(manifest, /BIND_JOB_SERVICE/);
   assert.match(scheduler, /scheduleNextMidnightWidgetRefresh/);
+  assert.match(scheduler, /ACTION_WIDGET_SAFETY_REFRESH/);
+  assert.match(scheduler, /WidgetRefreshJobService\.ensureScheduled/);
   assert.match(receiver, /ACTION_WIDGET_MIDNIGHT_REFRESH/);
+  assert.match(receiver, /ACTION_WIDGET_SAFETY_REFRESH/);
   assert.match(boot, /ACTION_DATE_CHANGED/);
   assert.match(manifest, /android\.intent\.action\.DATE_CHANGED/);
+
+  // Page-rise cleanup must settle with md-nav-settled so cards do not replay entrance animation.
+  assert.match(motionCss, /\.md-nav-settled/);
+  assert.match(motionJs, /panel\.classList\.add\("md-nav-settled"\)/);
 });

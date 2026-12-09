@@ -91,6 +91,7 @@
           : 1)
       );
     });
+    panel.classList.add("md-nav-settled");
     panel.classList.remove("md-nav-forward", "md-nav-backward");
     const topbar = document.querySelector(".topbar");
     if (topbar) topbar.classList.remove("md-page-rise");
@@ -99,9 +100,11 @@
       element.style.setProperty("--md-card-order", cappedOrder.toFixed(2));
     }
     requestAnimationFrame(() => {
+      panel.classList.remove("md-nav-settled");
       panel.classList.add(direction);
       if (topbar) topbar.classList.add("md-page-rise");
       const clearTimer = window.setTimeout(() => {
+        panel.classList.add("md-nav-settled");
         panel.classList.remove("md-nav-forward", "md-nav-backward");
         if (topbar) topbar.classList.remove("md-page-rise");
         pageRiseTimers.delete(panel);

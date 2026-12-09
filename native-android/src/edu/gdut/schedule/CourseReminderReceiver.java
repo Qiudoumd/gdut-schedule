@@ -18,6 +18,7 @@ public class CourseReminderReceiver extends BroadcastReceiver {
     static final String ACTION_CANCEL = "edu.gdut.schedule.CANCEL_FOCUS";
     static final String ACTION_REPLENISH = "edu.gdut.schedule.REPLENISH_FOCUS";
     static final String ACTION_WIDGET_MIDNIGHT_REFRESH = "edu.gdut.schedule.WIDGET_MIDNIGHT_REFRESH";
+    static final String ACTION_WIDGET_SAFETY_REFRESH = "edu.gdut.schedule.WIDGET_SAFETY_REFRESH";
     static final String ACTION_TEST = "edu.gdut.schedule.TEST_FOCUS";
     static final String ACTION_TEST_CANCEL = "edu.gdut.schedule.TEST_CANCEL_FOCUS";
     static final String ACTION_DISMISS_ISLAND = "edu.gdut.schedule.DISMISS_ISLAND";
@@ -70,13 +71,17 @@ public class CourseReminderReceiver extends BroadcastReceiver {
                 }
                 return;
             }
-            if (ACTION_WIDGET_MIDNIGHT_REFRESH.equals(action)) {
+            if (ACTION_WIDGET_MIDNIGHT_REFRESH.equals(action)
+                || ACTION_WIDGET_SAFETY_REFRESH.equals(action)) {
                 PendingResult pending = goAsync();
                 Context appContext = context.getApplicationContext();
+                boolean forceRefresh = ACTION_WIDGET_MIDNIGHT_REFRESH.equals(action);
                 new Thread(
                     () -> {
                         try {
-                            WidgetDataStore.refreshAllWidgets(appContext);
+                            if (forceRefresh || WidgetDataStore.needsPeriodicRefresh(appContext)) {
+                                WidgetDataStore.refreshAllWidgets(appContext);
+                            }
                             FocusScheduler.scheduleNextMidnightWidgetRefresh(appContext);
                         } catch (Exception ignored) {
                         } finally {
@@ -128,9 +133,25 @@ public class CourseReminderReceiver extends BroadcastReceiver {
                     JSONObject event = new JSONObject(raw);
                     if (isExpired(event) || FocusScheduler.isEventDismissed(context, event.optString("id", ""))) {
                         FocusNotificationDispatcher.cancel(context, notificationId);
-                        return;
+                    } else {
+                        showEvent(context, event, notificationId);
                     }
-                    showEvent(context, event, notificationId);
+                }
+                if (WidgetDataStore.needsRefreshForToday(context)) {
+                    PendingResult pending = goAsync();
+                    Context appContext = context.getApplicationContext();
+                    new Thread(
+                        () -> {
+                            try {
+                                WidgetDataStore.refreshAllWidgets(appContext);
+                                FocusScheduler.scheduleNextMidnightWidgetRefresh(appContext);
+                            } catch (Exception ignored) {
+                            } finally {
+                                pending.finish();
+                            }
+                        },
+                        "widget-piggyback-refresh"
+                    ).start();
                 }
                 return;
             }

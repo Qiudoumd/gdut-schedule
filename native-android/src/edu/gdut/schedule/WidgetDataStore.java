@@ -23,6 +23,8 @@ final class WidgetDataStore {
     private static final String KEY_WIDGET_SCALE = "widget_bg_scale";
     private static final String KEY_WIDGET_OFFSET_X = "widget_bg_offset_x";
     private static final String KEY_WIDGET_OFFSET_Y = "widget_bg_offset_y";
+    private static final String KEY_LAST_RENDERED_DATE = "last_rendered_date_key";
+    private static final String KEY_LAST_RENDERED_AT = "last_rendered_at";
     static final int DEFAULT_BG_OPACITY = 95;
     static final int DEFAULT_SCRIM_ALPHA = 35;
 
@@ -405,39 +407,123 @@ final class WidgetDataStore {
         refreshAllWidgets(context);
     }
 
+    static boolean hasAnyActiveWidgets(Context context) {
+        if (context == null) return false;
+        Context app = context.getApplicationContext();
+        AppWidgetManager manager = AppWidgetManager.getInstance(app);
+        if (manager == null) return false;
+        Class<?>[] providers = {
+            TodoCompactWidgetProvider.class,
+            CourseCompactWidgetProvider.class,
+            TodayTomorrowWidgetProvider.class,
+            ThreeModuleCompactWidgetProvider.class,
+            ThreeModuleLargeWidgetProvider.class,
+        };
+        for (Class<?> provider : providers) {
+            try {
+                int[] ids = manager.getAppWidgetIds(new ComponentName(app, provider));
+                if (ids != null && ids.length > 0) return true;
+            } catch (Exception ignored) {}
+        }
+        return false;
+    }
+
+    static boolean needsRefreshForToday(Context context) {
+        if (context == null || !hasAnyActiveWidgets(context)) return false;
+        String todayKey = formatDateKey(Calendar.getInstance());
+        String lastDate;
+        synchronized (LOCK) {
+            lastDate = prefs(context).getString(KEY_LAST_RENDERED_DATE, "");
+        }
+        return !todayKey.equals(lastDate);
+    }
+
+    static boolean needsPeriodicRefresh(Context context) {
+        if (context == null || !hasAnyActiveWidgets(context)) return false;
+        if (needsRefreshForToday(context)) return true;
+        long nowMs = System.currentTimeMillis();
+        long lastRenderedAt;
+        String raw;
+        synchronized (LOCK) {
+            SharedPreferences p = prefs(context);
+            lastRenderedAt = p.getLong(KEY_LAST_RENDERED_AT, 0L);
+            raw = p.getString(KEY_WIDGET_DATA, "");
+        }
+        if (lastRenderedAt <= 0L || nowMs - lastRenderedAt < 25L * 60L * 1000L) {
+            return false;
+        }
+        if (raw == null || raw.isEmpty()) return false;
+        try {
+            JSONObject data = new JSONObject(raw);
+            JSONArray tasks = data.optJSONArray("tasks");
+            if (tasks == null) return false;
+            for (int i = 0; i < tasks.length(); i++) {
+                JSONObject item = tasks.optJSONObject(i);
+                if (item == null) continue;
+                long dueAt = item.optLong("dueAt", 0L);
+                if (dueAt <= 0L) continue;
+                long diffMs = dueAt - nowMs;
+                if (diffMs <= 26L * 60L * 60L * 1000L && diffMs >= -2L * 60L * 60L * 1000L) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    static void recordWidgetRendered(Context context) {
+        if (context == null) return;
+        String todayKey = formatDateKey(Calendar.getInstance());
+        long nowMs = System.currentTimeMillis();
+        synchronized (LOCK) {
+            prefs(context)
+                .edit()
+                .putString(KEY_LAST_RENDERED_DATE, todayKey)
+                .putLong(KEY_LAST_RENDERED_AT, nowMs)
+                .apply();
+        }
+    }
+
     static void refreshAllWidgets(Context context) {
         if (context == null) return;
         Context app = context.getApplicationContext();
         AppWidgetManager manager = AppWidgetManager.getInstance(app);
         if (manager == null) return;
+        boolean updatedAny = false;
         try {
-            for (int id : manager.getAppWidgetIds(new ComponentName(app, TodoCompactWidgetProvider.class))) {
-                try { TodoCompactWidgetProvider.updateWidget(app, manager, id); } catch (Exception ignored) {}
+            int[] ids = manager.getAppWidgetIds(new ComponentName(app, TodoCompactWidgetProvider.class));
+            for (int id : ids) {
+                try { TodoCompactWidgetProvider.updateWidget(app, manager, id); updatedAny = true; } catch (Exception ignored) {}
             }
         } catch (Exception ignored) {}
         try {
-            for (int id : manager.getAppWidgetIds(new ComponentName(app, CourseCompactWidgetProvider.class))) {
-                try { CourseCompactWidgetProvider.updateWidget(app, manager, id); } catch (Exception ignored) {}
+            int[] ids = manager.getAppWidgetIds(new ComponentName(app, CourseCompactWidgetProvider.class));
+            for (int id : ids) {
+                try { CourseCompactWidgetProvider.updateWidget(app, manager, id); updatedAny = true; } catch (Exception ignored) {}
             }
         } catch (Exception ignored) {}
         try {
-            for (int id : manager.getAppWidgetIds(new ComponentName(app, TodayTomorrowWidgetProvider.class))) {
-                try { TodayTomorrowWidgetProvider.updateWidget(app, manager, id); } catch (Exception ignored) {}
+            int[] ids = manager.getAppWidgetIds(new ComponentName(app, TodayTomorrowWidgetProvider.class));
+            for (int id : ids) {
+                try { TodayTomorrowWidgetProvider.updateWidget(app, manager, id); updatedAny = true; } catch (Exception ignored) {}
             }
         } catch (Exception ignored) {}
         try {
             int[] threeCompactIds = manager.getAppWidgetIds(new ComponentName(app, ThreeModuleCompactWidgetProvider.class));
             for (int id : threeCompactIds) {
-                try { ThreeModuleCompactWidgetProvider.updateWidget(app, manager, id); } catch (Exception ignored) {}
+                try { ThreeModuleCompactWidgetProvider.updateWidget(app, manager, id); updatedAny = true; } catch (Exception ignored) {}
             }
             ThreeModuleCompactWidgetProvider.notifyDataChanged(app, manager, threeCompactIds);
         } catch (Exception ignored) {}
         try {
             int[] threeLargeIds = manager.getAppWidgetIds(new ComponentName(app, ThreeModuleLargeWidgetProvider.class));
             for (int id : threeLargeIds) {
-                try { ThreeModuleLargeWidgetProvider.updateWidget(app, manager, id); } catch (Exception ignored) {}
+                try { ThreeModuleLargeWidgetProvider.updateWidget(app, manager, id); updatedAny = true; } catch (Exception ignored) {}
             }
             ThreeModuleLargeWidgetProvider.notifyDataChanged(app, manager, threeLargeIds);
         } catch (Exception ignored) {}
+        if (updatedAny) {
+            recordWidgetRendered(app);
+        }
     }
 }

@@ -1,7 +1,11 @@
 package edu.gdut.schedule;
 
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
 
@@ -17,6 +21,139 @@ public class WidgetListService extends RemoteViewsService {
     static final String SECTION_TODAY = "today";
     static final String SECTION_TOMORROW = "tomorrow";
     static final String SECTION_TASKS = "tasks";
+
+    static void bindCollection(
+        Context context,
+        RemoteViews views,
+        int appWidgetId,
+        int listId,
+        int emptyId,
+        String section,
+        boolean compact,
+        JSONArray items,
+        PendingIntent templatePi
+    ) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            Api31Collections.bind(context, views, listId, section, compact, items);
+        } else {
+            Intent serviceIntent = new Intent(context, WidgetListService.class);
+            serviceIntent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId);
+            serviceIntent.putExtra(EXTRA_SECTION, section);
+            serviceIntent.putExtra(EXTRA_COMPACT, compact);
+            serviceIntent.setData(
+                Uri.parse(
+                    "gdutwidget://list/"
+                        + appWidgetId
+                        + "/"
+                        + section
+                        + "/"
+                        + (compact ? "compact" : "large")
+                )
+            );
+            views.setRemoteAdapter(listId, serviceIntent);
+        }
+        views.setEmptyView(listId, emptyId);
+        views.setPendingIntentTemplate(listId, templatePi);
+    }
+
+    static RemoteViews buildRowView(
+        Context context,
+        String section,
+        boolean compact,
+        JSONObject item
+    ) {
+        if (SECTION_TASKS.equals(section)) {
+            int layoutId = compact
+                ? R.layout.widget_item_task_compact
+                : R.layout.widget_item_task_large;
+            RemoteViews rv = new RemoteViews(context.getPackageName(), layoutId);
+            String taskId = item.optString("id", "");
+            String title = item.optString("title", "");
+            String badge = item.optString("badge", "");
+            String level = item.optString("level", "");
+            rv.setTextViewText(R.id.widget_item_title, title);
+            rv.setTextViewText(R.id.widget_item_badge, badge);
+
+            int badgeColor;
+            if ("overdue".equals(level) || "urgent".equals(level)) {
+                badgeColor = context.getColor(R.color.widget_danger);
+            } else if ("soon".equals(level)) {
+                badgeColor = context.getColor(R.color.widget_warn);
+            } else {
+                badgeColor = context.getColor(R.color.widget_accent);
+            }
+            rv.setTextColor(R.id.widget_item_badge, badgeColor);
+            WidgetStyleHelper.applyRowBackground(context, rv, R.id.widget_item_bg);
+
+            Intent fillIn = new Intent();
+            fillIn.putExtra(CourseReminderReceiver.EXTRA_TASK_ID, taskId);
+            rv.setOnClickFillInIntent(R.id.widget_item_root, fillIn);
+            return rv;
+        }
+
+        int layoutId = compact
+            ? R.layout.widget_item_course_compact
+            : R.layout.widget_item_course_large;
+        RemoteViews rv = new RemoteViews(context.getPackageName(), layoutId);
+        String name = item.optString("name", "");
+        String period = item.optString("period", "");
+        String room = item.optString("room", "");
+        String sub = room.isEmpty() ? period : (period + " · " + room);
+        rv.setTextViewText(R.id.widget_item_title, name);
+        rv.setTextViewText(R.id.widget_item_sub, sub);
+        WidgetStyleHelper.applyRowBackground(context, rv, R.id.widget_item_bg);
+        rv.setOnClickFillInIntent(R.id.widget_item_root, new Intent());
+        return rv;
+    }
+
+    static long computeItemId(JSONObject item, int position) {
+        if (item == null) return position;
+        String key =
+            item.optString("id", "")
+                + "|"
+                + item.optString("name", "")
+                + "|"
+                + item.optString("title", "")
+                + "|"
+                + item.optString("period", "")
+                + "|"
+                + item.optString("room", "")
+                + "|"
+                + item.optString("due", "")
+                + "|"
+                + item.optString("badge", "")
+                + "|"
+                + position;
+        return ((long) key.hashCode() << 32) ^ (position & 0xffffffffL);
+    }
+
+    private static final class Api31Collections {
+        static void bind(
+            Context context,
+            RemoteViews views,
+            int listId,
+            String section,
+            boolean compact,
+            JSONArray items
+        ) {
+            RemoteViews.RemoteCollectionItems.Builder builder =
+                new RemoteViews.RemoteCollectionItems.Builder();
+            builder.setHasStableIds(true);
+            builder.setViewTypeCount(1);
+            if (items != null) {
+                int count = Math.min(items.length(), 24);
+                for (int i = 0; i < count; i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null) continue;
+                    builder.addItem(
+                        computeItemId(item, i),
+                        buildRowView(context, section, compact, item)
+                    );
+                }
+            }
+            views.setRemoteAdapter(listId, builder.build());
+        }
+    }
 
     @Override
     public RemoteViewsFactory onGetViewFactory(Intent intent) {
@@ -90,48 +227,7 @@ public class WidgetListService extends RemoteViewsService {
                 if (position < 0 || position >= items.size()) return null;
                 item = items.get(position);
             }
-            if (SECTION_TASKS.equals(section)) {
-                int layoutId = compact
-                    ? R.layout.widget_item_task_compact
-                    : R.layout.widget_item_task_large;
-                RemoteViews rv = new RemoteViews(context.getPackageName(), layoutId);
-                String taskId = item.optString("id", "");
-                String title = item.optString("title", "");
-                String badge = item.optString("badge", "");
-                String level = item.optString("level", "");
-                rv.setTextViewText(R.id.widget_item_title, title);
-                rv.setTextViewText(R.id.widget_item_badge, badge);
-
-                int badgeColor;
-                if ("overdue".equals(level) || "urgent".equals(level)) {
-                    badgeColor = context.getColor(R.color.widget_danger);
-                } else if ("soon".equals(level)) {
-                    badgeColor = context.getColor(R.color.widget_warn);
-                } else {
-                    badgeColor = context.getColor(R.color.widget_accent);
-                }
-                rv.setTextColor(R.id.widget_item_badge, badgeColor);
-                WidgetStyleHelper.applyRowBackground(context, rv, R.id.widget_item_bg);
-
-                Intent fillIn = new Intent();
-                fillIn.putExtra(CourseReminderReceiver.EXTRA_TASK_ID, taskId);
-                rv.setOnClickFillInIntent(R.id.widget_item_root, fillIn);
-                return rv;
-            }
-
-            int layoutId = compact
-                ? R.layout.widget_item_course_compact
-                : R.layout.widget_item_course_large;
-            RemoteViews rv = new RemoteViews(context.getPackageName(), layoutId);
-            String name = item.optString("name", "");
-            String period = item.optString("period", "");
-            String room = item.optString("room", "");
-            String sub = room.isEmpty() ? period : (period + " · " + room);
-            rv.setTextViewText(R.id.widget_item_title, name);
-            rv.setTextViewText(R.id.widget_item_sub, sub);
-            WidgetStyleHelper.applyRowBackground(context, rv, R.id.widget_item_bg);
-            rv.setOnClickFillInIntent(R.id.widget_item_root, new Intent());
-            return rv;
+            return buildRowView(context, section, compact, item);
         }
 
         @Override
@@ -151,23 +247,7 @@ public class WidgetListService extends RemoteViewsService {
                 if (position < 0 || position >= items.size()) return position;
                 item = items.get(position);
             }
-            String key =
-                item.optString("id", "")
-                    + "|"
-                    + item.optString("name", "")
-                    + "|"
-                    + item.optString("title", "")
-                    + "|"
-                    + item.optString("period", "")
-                    + "|"
-                    + item.optString("room", "")
-                    + "|"
-                    + item.optString("due", "")
-                    + "|"
-                    + item.optString("badge", "")
-                    + "|"
-                    + position;
-            return ((long) key.hashCode() << 32) ^ (position & 0xffffffffL);
+            return computeItemId(item, position);
         }
 
         @Override

@@ -164,6 +164,7 @@ function setView(view) {
   ];
   for (const panel of panels) {
     panel.classList.remove("md-nav-forward", "md-nav-backward");
+    panel.classList.add("md-nav-settled");
   }
   let activePanel = null;
   let navigationDirection = "";
@@ -3564,6 +3565,8 @@ window.onNativeFocusResume = () => {
   }
 };
 
+let lastActiveDateKey = localDateKey(new Date());
+
 document.addEventListener("visibilitychange", () => {
   const bgVideo = elements.appBackgroundMedia?.querySelector("video");
   if (document.hidden) {
@@ -3573,6 +3576,14 @@ document.addEventListener("visibilitychange", () => {
   }
   if (bgVideo && bgVideo.paused) {
     bgVideo.play?.().catch?.(() => {});
+  }
+  const todayKey = localDateKey(new Date());
+  if (todayKey !== lastActiveDateKey) {
+    lastActiveDateKey = todayKey;
+    render();
+    renderTasks();
+    syncFocusSchedule();
+    syncWidgetSnapshot();
   }
   handleNativeTasksSynced();
 });

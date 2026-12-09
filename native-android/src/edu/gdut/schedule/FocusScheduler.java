@@ -41,6 +41,8 @@ public final class FocusScheduler {
     private static final int MAX_SCHEDULED_EVENTS = 120;
     private static final int REQUEST_REPLENISH = 31010;
     private static final int REQUEST_WIDGET_MIDNIGHT = 31011;
+    private static final int REQUEST_WIDGET_MORNING = 31012;
+    private static final int REQUEST_WIDGET_PRECLASS = 31013;
     private static final long MIN_REPLENISH_DELAY_MS = 6L * 60L * 60L * 1000L;
     private static final long MAX_REPLENISH_DELAY_MS = 3L * 24L * 60L * 60L * 1000L;
     private static final long REPLENISH_MARGIN_MS = 12L * 60L * 60L * 1000L;
@@ -1050,18 +1052,62 @@ public final class FocusScheduler {
 
     static void scheduleNextMidnightWidgetRefresh(Context context) {
         if (context == null) return;
+        Context app = context.getApplicationContext();
+        WidgetRefreshJobService.ensureScheduled(app);
         AlarmManager alarms =
-            (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            (AlarmManager) app.getSystemService(Context.ALARM_SERVICE);
         if (alarms == null) return;
+        scheduleNextAtHourMinute(
+            alarms,
+            app,
+            CourseReminderReceiver.ACTION_WIDGET_MIDNIGHT_REFRESH,
+            REQUEST_WIDGET_MIDNIGHT,
+            0,
+            0,
+            5
+        );
+        scheduleNextAtHourMinute(
+            alarms,
+            app,
+            CourseReminderReceiver.ACTION_WIDGET_SAFETY_REFRESH,
+            REQUEST_WIDGET_MORNING,
+            6,
+            30,
+            0
+        );
+        scheduleNextAtHourMinute(
+            alarms,
+            app,
+            CourseReminderReceiver.ACTION_WIDGET_SAFETY_REFRESH,
+            REQUEST_WIDGET_PRECLASS,
+            7,
+            50,
+            0
+        );
+    }
+
+    private static void scheduleNextAtHourMinute(
+        AlarmManager alarms,
+        Context context,
+        String action,
+        int requestCode,
+        int hour,
+        int minute,
+        int second
+    ) {
+        long now = System.currentTimeMillis();
         java.util.Calendar next = java.util.Calendar.getInstance();
-        next.add(java.util.Calendar.DAY_OF_MONTH, 1);
-        next.set(java.util.Calendar.HOUR_OF_DAY, 0);
-        next.set(java.util.Calendar.MINUTE, 0);
-        next.set(java.util.Calendar.SECOND, 5);
+        next.setTimeInMillis(now);
+        next.set(java.util.Calendar.HOUR_OF_DAY, hour);
+        next.set(java.util.Calendar.MINUTE, minute);
+        next.set(java.util.Calendar.SECOND, second);
         next.set(java.util.Calendar.MILLISECOND, 0);
+        if (next.getTimeInMillis() <= now + 5_000L) {
+            next.add(java.util.Calendar.DAY_OF_MONTH, 1);
+        }
         Intent intent = new Intent(context, CourseReminderReceiver.class);
-        intent.setAction(CourseReminderReceiver.ACTION_WIDGET_MIDNIGHT_REFRESH);
-        PendingIntent pending = pendingBroadcast(context, intent, REQUEST_WIDGET_MIDNIGHT);
+        intent.setAction(action);
+        PendingIntent pending = pendingBroadcast(context, intent, requestCode);
         setExact(alarms, next.getTimeInMillis(), pending);
     }
 

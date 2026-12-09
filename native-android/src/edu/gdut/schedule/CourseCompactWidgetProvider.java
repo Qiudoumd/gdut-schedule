@@ -12,11 +12,19 @@ import org.json.JSONObject;
 
 public class CourseCompactWidgetProvider extends AppWidgetProvider {
     @Override
+    public void onEnabled(Context context) {
+        super.onEnabled(context);
+        FocusScheduler.scheduleNextMidnightWidgetRefresh(context);
+    }
+
+    @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         if (appWidgetIds == null) return;
         for (int appWidgetId : appWidgetIds) {
             updateWidget(context, manager, appWidgetId);
         }
+        WidgetDataStore.recordWidgetRendered(context);
+        FocusScheduler.scheduleNextMidnightWidgetRefresh(context);
     }
 
     static void updateWidget(Context context, AppWidgetManager manager, int appWidgetId) {

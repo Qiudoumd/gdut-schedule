@@ -593,6 +593,22 @@ body.has-custom-background[data-ui-variant] .view-panel:not(.hidden),
   animation-delay: 0s !important;
 }
 
+[data-ui-variant] :is(.view-panel, #exam-panel-wrap, #task-panel-wrap).md-nav-settled,
+[data-ui-variant]
+  :is(.view-panel, #exam-panel-wrap, #task-panel-wrap).md-nav-settled
+  :is(
+    .hero-schedule,
+    .exam-hero,
+    .custom-hero,
+    .grade-hero,
+    .profile-card,
+    .exam-card,
+    .task-card,
+    .grade-semester
+  ) {
+  animation: none !important;
+}
+
 [data-ui-variant] .topbar.md-page-rise > div:first-child {
   animation: md-page-title-rise 300ms cubic-bezier(0.32, 0.12, 0.2, 1) both;
 }

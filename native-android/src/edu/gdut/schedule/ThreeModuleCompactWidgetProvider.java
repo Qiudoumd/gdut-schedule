@@ -5,7 +5,6 @@ import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.Context;
 import android.content.Intent;
-import android.net.Uri;
 import android.os.Build;
 import android.widget.RemoteViews;
 
@@ -14,12 +13,20 @@ import org.json.JSONObject;
 
 public class ThreeModuleCompactWidgetProvider extends AppWidgetProvider {
     @Override
+    public void onEnabled(Context context) {
+        super.onEnabled(context);
+        FocusScheduler.scheduleNextMidnightWidgetRefresh(context);
+    }
+
+    @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         if (appWidgetIds == null) return;
         for (int appWidgetId : appWidgetIds) {
             updateWidget(context, manager, appWidgetId);
         }
         notifyDataChanged(context, manager, appWidgetIds);
+        WidgetDataStore.recordWidgetRendered(context);
+        FocusScheduler.scheduleNextMidnightWidgetRefresh(context);
     }
 
     static void updateWidget(Context context, AppWidgetManager manager, int appWidgetId) {
@@ -58,31 +65,38 @@ public class ThreeModuleCompactWidgetProvider extends AppWidgetProvider {
         WidgetStyleHelper.applyRowBackground(context, views, R.id.widget_3c_tomorrow_empty_bg);
         WidgetStyleHelper.applyRowBackground(context, views, R.id.widget_3c_ddl_empty_bg);
 
-        bindList(
+        JSONArray tasks = data.optJSONArray("tasks");
+        WidgetListService.bindCollection(
             context,
             views,
             appWidgetId,
             R.id.widget_3c_today_list,
             R.id.widget_3c_today_empty,
             WidgetListService.SECTION_TODAY,
+            true,
+            today,
             courseTemplatePendingIntent(context, appWidgetId, 1)
         );
-        bindList(
+        WidgetListService.bindCollection(
             context,
             views,
             appWidgetId,
             R.id.widget_3c_tomorrow_list,
             R.id.widget_3c_tomorrow_empty,
             WidgetListService.SECTION_TOMORROW,
+            true,
+            tomorrow,
             courseTemplatePendingIntent(context, appWidgetId, 2)
         );
-        bindList(
+        WidgetListService.bindCollection(
             context,
             views,
             appWidgetId,
             R.id.widget_3c_ddl_list,
             R.id.widget_3c_ddl_empty,
             WidgetListService.SECTION_TASKS,
+            true,
+            tasks,
             taskTemplatePendingIntent(context, appWidgetId, 1)
         );
 
@@ -90,31 +104,11 @@ public class ThreeModuleCompactWidgetProvider extends AppWidgetProvider {
     }
 
     static void notifyDataChanged(Context context, AppWidgetManager manager, int[] appWidgetIds) {
+        if (Build.VERSION.SDK_INT >= 31) return;
         if (appWidgetIds == null || appWidgetIds.length == 0) return;
         manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_3c_today_list);
         manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_3c_tomorrow_list);
         manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_3c_ddl_list);
-    }
-
-    private static void bindList(
-        Context context,
-        RemoteViews views,
-        int appWidgetId,
-        int listId,
-        int emptyId,
-        String section,
-        PendingIntent templatePi
-    ) {
-        Intent serviceIntent = new Intent(context, WidgetListService.class);
-        serviceIntent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId);
-        serviceIntent.putExtra(WidgetListService.EXTRA_SECTION, section);
-        serviceIntent.putExtra(WidgetListService.EXTRA_COMPACT, true);
-        serviceIntent.setData(
-            Uri.parse("gdutwidget://list/" + appWidgetId + "/" + section + "/compact")
-        );
-        views.setRemoteAdapter(listId, serviceIntent);
-        views.setEmptyView(listId, emptyId);
-        views.setPendingIntentTemplate(listId, templatePi);
     }
 
     static PendingIntent courseTemplatePendingIntent(Context context, int appWidgetId, int slot) {
