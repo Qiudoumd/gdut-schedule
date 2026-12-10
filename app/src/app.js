@@ -1,8 +1,10 @@
 import {
   academicWeekForDate,
+  buildCalendarSyncEvents,
   buildCourseEvents,
   buildDailyCourseReminderEvents,
   buildVisibleCourseOccurrences,
+  clockForPeriod,
   coursesForWeek,
   describeCourseConflict,
   detectCurrentWeek,
@@ -20,6 +22,7 @@ import {
   PERIOD_TIMES,
   serializeCourses,
   swipeWeekDelta,
+  toIcs,
 } from "./schedule.js";
 import {
   buildExamReminderEvents,
@@ -233,9 +236,15 @@ function setView(view) {
     renderCustomSchedule();
   }
   if (isMine) {
+    loadExamState();
+    ensureTasksLoaded();
     loadGradeState();
     renderAccount();
-    requestAnimationFrame(() => refreshFocusStatus());
+    renderCalendarSyncCard();
+    requestAnimationFrame(() => {
+      refreshFocusStatus();
+      refreshCalendarSyncStatus();
+    });
   }
   if (isExams) {
     loadExamState();
@@ -505,19 +514,46 @@ function loadGradeState() {
   }
 }
 
+function isCalendarPrimaryDedupActive() {
+  if (state.calendarSync?.status?.hasPermission === false) {
+    return false;
+  }
+  const syncedTotal =
+    state.calendarSync?.status != null
+      ? Number(state.calendarSync.status.syncedTotal || 0)
+      : Number(state.calendarSync?.lastKnownSyncedTotal || 0);
+  return (
+    state.permissionGuide?.deliveryMode === "calendar" &&
+    state.permissionGuide?.dedupNativeWhenCalendar !== false &&
+    syncedTotal > 0
+  );
+}
+
 function focusEvents() {
   const now = new Date();
-  const courseEvents = buildCourseEvents(state.courses, state.anchor, now, {
-    leadMinutes: state.reminderSettings.leadMinutes,
-    afterStartMinutes: state.reminderSettings.afterStartMinutes,
-  }).slice(0, 620);
-  const examEvents = buildExamReminderEvents(state.exams, now, {
-    leadMinutes: state.reminderSettings.examLeadMinutes,
-  });
-  const taskEvents = buildTaskReminderEvents(state.tasks, now, {
-    nodeTime: "09:00",
-    nodeMinutes: 30,
-  });
+  const skipSyncedCourses =
+    isCalendarPrimaryDedupActive() && state.calendarSync?.includeCourses !== false;
+  const skipSyncedExams =
+    isCalendarPrimaryDedupActive() && state.calendarSync?.includeExams !== false;
+  const skipSyncedTasks =
+    isCalendarPrimaryDedupActive() && state.calendarSync?.includeTasks !== false;
+  const courseEvents = skipSyncedCourses
+    ? []
+    : buildCourseEvents(state.courses, state.anchor, now, {
+        leadMinutes: state.reminderSettings.leadMinutes,
+        afterStartMinutes: state.reminderSettings.afterStartMinutes,
+      }).slice(0, 620);
+  const examEvents = skipSyncedExams
+    ? []
+    : buildExamReminderEvents(state.exams, now, {
+        leadMinutes: state.reminderSettings.examLeadMinutes,
+      });
+  const taskEvents = skipSyncedTasks
+    ? []
+    : buildTaskReminderEvents(state.tasks, now, {
+        nodeTime: "09:00",
+        nodeMinutes: 30,
+      });
   const dailyCourseEvents = buildDailyCourseReminderEvents(
     state.courses,
     state.anchor,
@@ -548,14 +584,23 @@ function buildWidgetSnapshot() {
   const currentWeek =
     detectCurrentWeek(courses, now, state.anchor) || state.selectedWeek;
   const formatWidgetCourses = (list) =>
-    list.slice(0, 12).map((c) => ({
-      name: c.name,
-      room: c.room || "",
-      period:
-        Number(c.startPeriod) === Number(c.endPeriod)
-          ? `${c.startPeriod}节`
-          : `${c.startPeriod}-${c.endPeriod}节`,
-    }));
+    list.slice(0, 12).map((c) => {
+      const startPeriod = Number(c.startPeriod) || 1;
+      const endPeriod = Number(c.endPeriod) || startPeriod;
+      return {
+        name: c.name,
+        room: c.room || "",
+        teacher: c.teacher || "",
+        startPeriod,
+        endPeriod,
+        startTime: clockForPeriod(startPeriod, "start") || "",
+        endTime: clockForPeriod(endPeriod, "end") || "",
+        period:
+          startPeriod === endPeriod
+            ? `${startPeriod}节`
+            : `${startPeriod}-${endPeriod}节`,
+      };
+    });
 
   const todayList = formatWidgetCourses(
     courses
@@ -590,9 +635,13 @@ function buildWidgetSnapshot() {
   const tomorrowWeek =
     detectCurrentWeek(courses, tomorrow, state.anchor) || currentWeek;
   const tomorrowHeaderWeek = tomorrowWeek ? `第 ${tomorrowWeek} 周` : "当前学期";
+  const mondayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const dow = mondayStart.getDay() || 7;
+  mondayStart.setDate(mondayStart.getDate() - dow + 1);
+  const weekStartKey = localDateKey(mondayStart);
   const coursesByDate = {};
   for (const c of courses) {
-    if (!c?.dateKey || c.dateKey < todayKey) continue;
+    if (!c?.dateKey || c.dateKey < weekStartKey) continue;
     if (!coursesByDate[c.dateKey]) coursesByDate[c.dateKey] = [];
     coursesByDate[c.dateKey].push(c);
   }
@@ -679,13 +728,17 @@ function flushFocusSchedule() {
   }
 }
 
-function syncFocusSchedule() {
+function syncFocusSchedule({ skipCalendarAutoSync = false } = {}) {
   if (!window.GDUTSchedule?.syncFocusEvents) return;
   if (focusSyncTimer !== null) clearTimeout(focusSyncTimer);
   focusSyncTimer = setTimeout(flushFocusSchedule, FOCUS_SYNC_DELAY_MS);
+  if (!skipCalendarAutoSync) {
+    scheduleAutoCalendarSync();
+  }
 }
 
 const PERMISSION_GUIDE_STORAGE_KEY = "gdut-permission-guide-v1";
+const DELIVERY_WIZARD_VERSION = 1;
 
 function loadPermissionGuideState() {
   try {
@@ -696,12 +749,21 @@ function loadPermissionGuideState() {
       autostartConfirmed: Boolean(raw?.autostartConfirmed),
       islandConfirmed: Boolean(raw?.islandConfirmed),
       firstSyncPrompted: Boolean(raw?.firstSyncPrompted),
+      deliveryMode:
+        raw?.deliveryMode === "calendar" || raw?.deliveryMode === "native"
+          ? raw.deliveryMode
+          : "",
+      dedupNativeWhenCalendar: raw?.dedupNativeWhenCalendar !== false,
+      deliveryWizardVersion: Number(raw?.deliveryWizardVersion) || 0,
     };
   } catch {
     state.permissionGuide = {
       autostartConfirmed: false,
       islandConfirmed: false,
       firstSyncPrompted: false,
+      deliveryMode: "",
+      dedupNativeWhenCalendar: true,
+      deliveryWizardVersion: 0,
     };
   }
 }
@@ -733,10 +795,35 @@ function resolveBrandGuide(status) {
             ? "honor"
             : rawIdentity.includes("huawei") || rawIdentity.includes("harmony")
               ? "huawei"
-              : "standard");
+              : rawIdentity.includes("samsung")
+                ? "samsung"
+                : "standard");
 
   if (brandFamily === "coloros") {
+    if (brandFamily === "samsung") {
     const hasNativeLive = sdkInt >= 36;
+    return {
+      family: "samsung",
+      label: "三星（One UI）",
+      autostartPath:
+        "路径：设置 → 应用程序 → 广工课表 → 电池 → 选择「不受限制」，防止休眠拦截提醒。",
+      islandGroupTitle: hasNativeLive
+        ? "二、实时通知与 Now Bar（Samsung One UI）"
+        : "二、横幅提醒与锁屏日程（Samsung One UI）",
+      islandTitle: hasNativeLive ? "开启实时通知权限" : "开启锁屏与横幅通知",
+      islandTag: hasNativeLive ? "系统策略" : "横幅必看",
+      islandDesc:
+        "三星锁屏 Now Bar 原生接入三星日历日程；同步到系统日历即可在锁屏实时窗展示下节课，并联动 Galaxy Watch。",
+      islandPath:
+        "路径：优先推荐上方「同步到系统日历」；若仅用 App 提醒，请开启通知与不受限电池。",
+      expectIsland: "Now Bar / 系统日历",
+      supportsIsland: hasNativeLive,
+      canDetectIsland: hasNativeLive,
+      usePromotedIntent: hasNativeLive,
+    };
+  }
+
+  const hasNativeLive = sdkInt >= 36;
     return {
       family: "coloros",
       label: hasNativeLive ? "ColorOS 16（OPPO / 一加 / 真我）" : "ColorOS（OPPO / 一加 / 真我）",
@@ -786,27 +873,80 @@ function resolveBrandGuide(status) {
   }
 
   if (brandFamily === "originos") {
+    if (brandFamily === "samsung") {
+    const hasNativeLive = sdkInt >= 36;
+    return {
+      family: "samsung",
+      label: "三星（One UI）",
+      autostartPath:
+        "路径：设置 → 应用程序 → 广工课表 → 电池 → 选择「不受限制」，防止休眠拦截提醒。",
+      islandGroupTitle: hasNativeLive
+        ? "二、实时通知与 Now Bar（Samsung One UI）"
+        : "二、横幅提醒与锁屏日程（Samsung One UI）",
+      islandTitle: hasNativeLive ? "开启实时通知权限" : "开启锁屏与横幅通知",
+      islandTag: hasNativeLive ? "系统策略" : "横幅必看",
+      islandDesc:
+        "三星锁屏 Now Bar 原生接入三星日历日程；同步到系统日历即可在锁屏实时窗展示下节课，并联动 Galaxy Watch。",
+      islandPath:
+        "路径：优先推荐上方「同步到系统日历」；若仅用 App 提醒，请开启通知与不受限电池。",
+      expectIsland: "Now Bar / 系统日历",
+      supportsIsland: hasNativeLive,
+      canDetectIsland: hasNativeLive,
+      usePromotedIntent: hasNativeLive,
+    };
+  }
+
+  const hasNativeLive = sdkInt >= 36;
     return {
       family: "originos",
-      label: "vivo / iQOO（OriginOS）",
+      label: hasNativeLive ? "OriginOS 6（vivo / iQOO）" : "vivo / iQOO（OriginOS）",
       autostartPath:
         "路径：i管家 → 应用管理 → 权限管理 → 自启动，开启「广工课表」防止划掉后台卡片或重启后失效。",
-      islandGroupTitle: "二、OriginOS 原子岛与后台高耗电",
-      islandTitle: "确认原子通知与后台高耗电",
-      islandTag: "系统策略",
-      islandDesc:
-        "已按 vivo 官方原子通知格式发送；是否上岛由系统场景策略决定，未上岛时自动显示高优先级顶部横幅。",
-      islandPath:
-        "路径：系统设置 → 通知与状态栏 → 原子通知，确认未屏蔽广工课表；并在电池中开启「允许后台高耗电」。",
-      expectIsland: "原子岛 / 横幅",
+      islandGroupTitle: hasNativeLive
+        ? "二、开启原子岛 / 实时通知（vivo / iQOO）"
+        : "二、OriginOS 原子岛与后台高耗电",
+      islandTitle: hasNativeLive
+        ? "开启实时通知（原子岛）权限"
+        : "确认原子通知与后台高耗电",
+      islandTag: hasNativeLive ? "上岛必开" : "系统策略",
+      islandDesc: hasNativeLive
+        ? "OriginOS 6（Android 16）需开启实时通知权限才能投射到顶部原子岛；未开启时自动以高优先级横幅提醒。"
+        : "当前系统低于 Android 16，OriginOS 私有原子通知受系统白名单限制；已按官方字段尝试，未上岛时自动显示高优先级顶部横幅。",
+      islandPath: hasNativeLive
+        ? "路径：点「去开启」优先直达实时通知授权页并允许「广工课表」；若未看到，请前往「系统设置 → 通知与状态栏 → 原子岛」开启。"
+        : "路径：系统设置 → 通知与状态栏 → 原子通知，确认未屏蔽广工课表；并在电池中开启「允许后台高耗电」。",
+      expectIsland: hasNativeLive ? "原子岛胶囊" : "原子岛 / 横幅",
       supportsIsland: true,
-      canDetectIsland: false,
-      usePromotedIntent: false,
+      canDetectIsland: hasNativeLive,
+      usePromotedIntent: hasNativeLive,
     };
   }
 
   if (brandFamily === "honor" || brandFamily === "huawei") {
+    if (brandFamily === "samsung") {
     const hasNativeLive = sdkInt >= 36;
+    return {
+      family: "samsung",
+      label: "三星（One UI）",
+      autostartPath:
+        "路径：设置 → 应用程序 → 广工课表 → 电池 → 选择「不受限制」，防止休眠拦截提醒。",
+      islandGroupTitle: hasNativeLive
+        ? "二、实时通知与 Now Bar（Samsung One UI）"
+        : "二、横幅提醒与锁屏日程（Samsung One UI）",
+      islandTitle: hasNativeLive ? "开启实时通知权限" : "开启锁屏与横幅通知",
+      islandTag: hasNativeLive ? "系统策略" : "横幅必看",
+      islandDesc:
+        "三星锁屏 Now Bar 原生接入三星日历日程；同步到系统日历即可在锁屏实时窗展示下节课，并联动 Galaxy Watch。",
+      islandPath:
+        "路径：优先推荐上方「同步到系统日历」；若仅用 App 提醒，请开启通知与不受限电池。",
+      expectIsland: "Now Bar / 系统日历",
+      supportsIsland: hasNativeLive,
+      canDetectIsland: hasNativeLive,
+      usePromotedIntent: hasNativeLive,
+    };
+  }
+
+  const hasNativeLive = sdkInt >= 36;
     const brandName = brandFamily === "honor" ? "荣耀（MagicOS）" : "华为（HarmonyOS）";
     return {
       family: brandFamily,
@@ -824,6 +964,29 @@ function resolveBrandGuide(status) {
       islandPath:
         "路径：应用通知管理 → 课程与考试焦点提醒 → 打开「横幅」与「锁屏通知」。",
       expectIsland: hasNativeLive ? "实时通知 / 横幅" : "高优先级横幅",
+      supportsIsland: hasNativeLive,
+      canDetectIsland: hasNativeLive,
+      usePromotedIntent: hasNativeLive,
+    };
+  }
+
+  if (brandFamily === "samsung") {
+    const hasNativeLive = sdkInt >= 36;
+    return {
+      family: "samsung",
+      label: "三星（One UI）",
+      autostartPath:
+        "路径：设置 → 应用程序 → 广工课表 → 电池 → 选择「不受限制」，防止休眠拦截提醒。",
+      islandGroupTitle: hasNativeLive
+        ? "二、实时通知与 Now Bar（Samsung One UI）"
+        : "二、横幅提醒与锁屏日程（Samsung One UI）",
+      islandTitle: hasNativeLive ? "开启实时通知权限" : "开启锁屏与横幅通知",
+      islandTag: hasNativeLive ? "系统策略" : "横幅必看",
+      islandDesc:
+        "三星锁屏 Now Bar 原生接入三星日历日程；同步到系统日历即可在锁屏实时窗展示下节课，并联动 Galaxy Watch。",
+      islandPath:
+        "路径：优先推荐上方「同步到系统日历」；若仅用 App 提醒，请开启通知与不受限电池。",
+      expectIsland: "Now Bar / 系统日历",
       supportsIsland: hasNativeLive,
       canDetectIsland: hasNativeLive,
       usePromotedIntent: hasNativeLive,
@@ -1071,23 +1234,223 @@ function renderPermissionItemHtml(item, { compact = false } = {}) {
   </div>`;
 }
 
+function resolveIslandRecommendation(status) {
+  const brand = resolveBrandGuide(status);
+  const sdkInt = Number(status?.sdkInt || 0);
+  const androidRelease = status?.androidRelease || (sdkInt > 0 ? `API ${sdkInt}` : "");
+  const modelText = [status?.brand || status?.manufacturer || "", status?.model || ""]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  const osSuffix = androidRelease ? ` · Android ${androidRelease}` : "";
+  const detectLabel = modelText
+    ? `已识别：${brand.label}（${modelText}${osSuffix}）`
+    : `已识别：${brand.label}${osSuffix}`;
+
+  if (brand.family === "xiaomi" && brand.supportsIsland) {
+    return {
+      brand,
+      recommended: "native",
+      detectLabel,
+      expectLabel: "小米超级岛全程倒计时",
+      nativeTitle: "App 原生小米超级岛",
+      nativeDesc:
+        "检测到本机支持 HyperOS 3 超级岛，开启焦点通知与后台权限后，课前倒计时、考试和明日课程将常驻状态栏顶部。",
+      nativeBullets: ["原生超级岛", "课前实时倒计时", "考试/明日课上岛"],
+      calendarTitle: "同步到小米日历",
+      calendarDesc:
+        "额外把课程与考试写进小米日历，方便小米手环 / 手表同步查看与系统日程备份。",
+      calendarBullets: ["联动手环/手表", "不怕杀后台"],
+      bridgeTitle: "",
+      bridgeSub: "",
+    };
+  }
+
+  if (brand.family === "coloros" && sdkInt >= 36) {
+    return {
+      brand,
+      recommended: "native",
+      detectLabel,
+      expectLabel: "ColorOS 流体云胶囊",
+      nativeTitle: "App 原生流体云推送",
+      nativeDesc:
+        "ColorOS 16（Android 16）支持原生实时通知，开启权限后课前进度与考试提醒可直接投射到流体云胶囊。",
+      nativeBullets: ["原生流体云", "课前倒计时胶囊"],
+      calendarTitle: "同步到系统日历",
+      calendarDesc:
+        "若不想单独配置后台自启动，也可直接同步到 OPPO 日历，由系统日历接管准点提醒。",
+      calendarBullets: ["免后台配置", "系统日历接管"],
+      bridgeTitle: "",
+      bridgeSub: "",
+    };
+  }
+
+  if (brand.family === "standard" && sdkInt >= 36) {
+    return {
+      brand,
+      recommended: "native",
+      detectLabel,
+      expectLabel: "Android 16 实时通知胶囊",
+      nativeTitle: "App 原生实时通知（Live Updates）",
+      nativeDesc:
+        "当前 Android 16 系统支持公共实时通知胶囊，开启实时通知权限即可在状态栏显示课前提醒。",
+      nativeBullets: ["原生实时胶囊", "支持倒计时进度"],
+      calendarTitle: "同步到系统日历",
+      calendarDesc:
+        "将剩余课程与考试同步进系统日历，作为跨设备与穿戴设备的双保险提醒。",
+      calendarBullets: ["跨设备同步", "不怕杀后台"],
+      bridgeTitle: "",
+      bridgeSub: "",
+    };
+  }
+
+  if (brand.family === "originos") {
+    return {
+      brand,
+      recommended: "calendar",
+      detectLabel,
+      expectLabel: "vivo 原子岛 + 锁屏日程",
+      nativeTitle: "App 本地横幅推送",
+      nativeDesc:
+        "国行 OriginOS 未向未上架应用开放原子岛实时通知开关，App 自身仅能发送高优先级横幅与锁屏通知。",
+      nativeBullets: ["需开 4 项后台权限", "仅普通横幅"],
+      calendarTitle: "同步到 vivo 日历（推荐上原子岛）",
+      calendarDesc:
+        "vivo 自带日历拥有系统白名单，写入课程和考试后，到点可直接触发原子岛与锁屏日程，且不怕后台被杀。",
+      calendarBullets: ["支持原子岛", "不怕杀后台", "一键可清空"],
+      bridgeTitle: "vivo 原子岛推荐方案：系统日历同步",
+      bridgeSub:
+        "国行 OriginOS 限制第三方直接上岛；开启上方「同步到系统日历」，即可借自带日历触发原子岛与锁屏日程。",
+    };
+  }
+
+  if (brand.family === "huawei" || brand.family === "honor") {
+    const osLabel = brand.family === "honor" ? "荣耀灵动胶囊" : "华为实况窗";
+    return {
+      brand,
+      recommended: "calendar",
+      detectLabel,
+      expectLabel: `${osLabel} / 系统日历提醒`,
+      nativeTitle: "App 本地横幅推送",
+      nativeDesc: `${osLabel}暂未向个人侧载课表开放，App 自身仅能以高优先级横幅和锁屏通知提醒。`,
+      nativeBullets: ["需手动放行启动管理", "仅普通横幅"],
+      calendarTitle: "同步到系统日历（推荐上实况提醒）",
+      calendarDesc:
+        "借手机自带日历触发系统原生提醒、锁屏日程与胶囊，并自动同步到华为 / 荣耀手表手环。",
+      calendarBullets: ["系统日历白名单", "联动手表手环", "不怕杀后台"],
+      bridgeTitle: `${brand.label}推荐方案：系统日历同步`,
+      bridgeSub: `系统限制第三方直接上${osLabel}；开启上方「同步到系统日历」，即可借自带日历触发原生提醒。`,
+    };
+  }
+
+  if (brand.family === "samsung") {
+    return {
+      brand,
+      recommended: "calendar",
+      detectLabel,
+      expectLabel: "锁屏 Now Bar + 系统日历",
+      nativeTitle: "App 本地通知推送",
+      nativeDesc: "由 App 后台闹钟推送通知，需在电池设置中设为「不受限制」防止休眠拦截。",
+      nativeBullets: ["App 独立提醒", "高优先级横幅"],
+      calendarTitle: "同步到三星日历（推荐上 Now Bar）",
+      calendarDesc:
+        "三星锁屏底部 Now Bar 原生接入三星日历日程，写入后可直接在锁屏实时窗查看下节课并联动手表。",
+      calendarBullets: ["原生 Now Bar", "联动 Galaxy Watch", "免杀后台"],
+      bridgeTitle: "三星 One UI 推荐方案：系统日历同步",
+      bridgeSub:
+        "同步到三星日历即可在锁屏 Now Bar 直接看到下节课，且无需担心后台休眠漏推。",
+    };
+  }
+
+  return {
+    brand,
+    recommended: "calendar",
+    detectLabel,
+    expectLabel: "系统日历强提醒",
+    nativeTitle: "App 后台高优先级横幅",
+    nativeDesc:
+      "当前系统版本不支持第三方应用直接上灵动岛，开启后台 4 项权限后可准点接收横幅与锁屏通知。",
+    nativeBullets: ["每日 18:00 明日课", "高优先级横幅"],
+    calendarTitle: "同步到系统日历（推荐省心提醒）",
+    calendarDesc:
+      "由手机自带日历接管课前与考试提醒，免去繁琐后台保活配置，同时可联动系统日程卡片与穿戴设备。",
+    calendarBullets: ["彻底防漏推", "免后台保活", "一键可清空"],
+    bridgeTitle: "推荐尝试：同步到系统日历",
+    bridgeSub:
+      "当前系统版本无法由 App 直接上岛；开启上方「同步到系统日历」由系统日历接管提醒，彻底防杀后台漏推。",
+  };
+}
+
+function getEffectiveDeliveryMode(status = state.focusStatus) {
+  if (
+    state.permissionGuide.deliveryMode === "calendar" ||
+    state.permissionGuide.deliveryMode === "native"
+  ) {
+    return state.permissionGuide.deliveryMode;
+  }
+  return resolveIslandRecommendation(status).recommended;
+}
+
 function renderPermissionGuideUi(status) {
   const model = buildPermissionChecklistModel(status);
+  const rec = resolveIslandRecommendation(status);
+  const effectiveMode = getEffectiveDeliveryMode(status);
+  const calSyncedTotal = Number(state.calendarSync?.status?.syncedTotal || 0);
+  const calPrimaryReady = effectiveMode === "calendar" && calSyncedTotal > 0;
 
   if (elements.focusSupport) {
-    elements.focusSupport.classList.toggle("ready", model.level === "ok");
-    elements.focusSupport.classList.toggle("is-warn", model.level === "warn");
-    elements.focusSupport.classList.toggle("is-error", model.level === "err");
-    elements.focusSupport.textContent = model.pill;
+    if (calPrimaryReady) {
+      elements.focusSupport.classList.toggle("ready", true);
+      elements.focusSupport.classList.toggle("is-warn", false);
+      elements.focusSupport.classList.toggle("is-error", false);
+      elements.focusSupport.textContent = "日历主通道";
+    } else {
+      elements.focusSupport.classList.toggle("ready", model.level === "ok");
+      elements.focusSupport.classList.toggle("is-warn", model.level === "warn");
+      elements.focusSupport.classList.toggle("is-error", model.level === "err");
+      elements.focusSupport.textContent = model.pill;
+    }
   }
 
   if (elements.minePermissionBanner) {
-    const showBanner = Boolean(model.isNative && model.bannerTitle);
-    elements.minePermissionBanner.classList.toggle("hidden", !showBanner);
-    elements.minePermissionBanner.classList.toggle("is-error", model.level === "err");
-    if (showBanner) {
-      elements.minePermissionBannerTitle.textContent = model.bannerTitle;
-      elements.minePermissionBannerSub.textContent = model.bannerSub;
+    if (model.isNative && calPrimaryReady) {
+      elements.minePermissionBanner.classList.remove("hidden", "is-error");
+      elements.minePermissionBanner.classList.add("is-ok");
+      elements.minePermissionBannerTitle.textContent = `已启用推荐方案：系统日历上岛（${rec.expectLabel}）`;
+      elements.minePermissionBannerSub.textContent =
+        state.permissionGuide.dedupNativeWhenCalendar !== false
+          ? "已写入系统日历，且已自动防重复弹窗；点击右侧可随时切换方式。"
+          : "已写入系统日历并保留 App 本地双提醒；点击右侧可随时切换方式。";
+      if (elements.minePermissionBannerAction) {
+        elements.minePermissionBannerAction.textContent = "切换方式";
+        elements.minePermissionBannerAction.dataset.bannerAction = "wizard";
+      }
+    } else if (
+      model.isNative &&
+      effectiveMode === "calendar" &&
+      calSyncedTotal === 0
+    ) {
+      elements.minePermissionBanner.classList.remove("hidden", "is-error", "is-ok");
+      elements.minePermissionBannerTitle.textContent = `已识别 ${rec.brand.label}，推荐用系统日历上岛`;
+      elements.minePermissionBannerSub.textContent =
+        "点右侧一键选择或直接同步到系统日历，即可触发系统原生提醒与上岛。";
+      if (elements.minePermissionBannerAction) {
+        elements.minePermissionBannerAction.textContent = "立即配置";
+        elements.minePermissionBannerAction.dataset.bannerAction = "wizard";
+      }
+    } else {
+      const showBanner = Boolean(model.isNative && model.bannerTitle);
+      elements.minePermissionBanner.classList.toggle("hidden", !showBanner);
+      elements.minePermissionBanner.classList.remove("is-ok");
+      elements.minePermissionBanner.classList.toggle("is-error", model.level === "err");
+      if (showBanner) {
+        elements.minePermissionBannerTitle.textContent = model.bannerTitle;
+        elements.minePermissionBannerSub.textContent = model.bannerSub;
+        if (elements.minePermissionBannerAction) {
+          elements.minePermissionBannerAction.textContent = "去修复";
+          elements.minePermissionBannerAction.dataset.bannerAction = "permissions";
+        }
+      }
     }
   }
 
@@ -1113,6 +1476,33 @@ function renderPermissionGuideUi(status) {
 
   if (elements.focusTestExpect) {
     elements.focusTestExpect.textContent = model.expectLabel;
+  }
+
+  if (elements.focusCalendarBridge) {
+    const recommendCalendarBridge =
+      rec.recommended === "calendar" && !calPrimaryReady;
+    elements.focusCalendarBridge.classList.toggle("hidden", !recommendCalendarBridge);
+    if (recommendCalendarBridge) {
+      if (elements.focusCalendarBridgeTitle) {
+        elements.focusCalendarBridgeTitle.textContent =
+          rec.bridgeTitle || "系统日历推荐方案";
+      }
+      if (elements.focusCalendarBridgeSub) {
+        elements.focusCalendarBridgeSub.textContent =
+          rec.bridgeSub ||
+          "开启上方「同步到系统日历」，即可借自带日历触发系统原生提醒。";
+      }
+    }
+  }
+  if (elements.focusCard) {
+    elements.focusCard.classList.toggle("is-primary-route", effectiveMode === "native");
+  }
+  renderCalendarSyncCard();
+  if (
+    elements.islandWizardDialog &&
+    !elements.islandWizardDialog.classList.contains("hidden")
+  ) {
+    renderIslandWizardDialog();
   }
 
   renderPermissionGuideDialogContent(model);
@@ -1160,21 +1550,173 @@ function openPermissionGuideDialog() {
   refreshFocusStatus();
 }
 
-function maybePromptFirstSyncPermissionGuide() {
+function renderIslandWizardDialog() {
+  if (!elements.islandWizardDialog) return;
+  const rec = resolveIslandRecommendation(state.focusStatus);
+  const draft =
+    state.wizardDraftMode === "calendar" || state.wizardDraftMode === "native"
+      ? state.wizardDraftMode
+      : getEffectiveDeliveryMode(state.focusStatus);
+  state.wizardDraftMode = draft;
+
+  if (elements.islandWizardDetectText) {
+    elements.islandWizardDetectText.textContent = rec.detectLabel;
+  }
+  if (elements.wizardNativeTitle) elements.wizardNativeTitle.textContent = rec.nativeTitle;
+  if (elements.wizardNativeDesc) elements.wizardNativeDesc.textContent = rec.nativeDesc;
+  if (elements.wizardNativeBullets) {
+    elements.wizardNativeBullets.innerHTML = rec.nativeBullets
+      .map((item) => `<span class="wizard-bullet-pill">${escapeHtml(item)}</span>`)
+      .join("");
+  }
+  if (elements.wizardNativeTag) {
+    const recNative = rec.recommended === "native";
+    elements.wizardNativeTag.textContent = recNative ? "本机推荐" : "可选方案";
+    elements.wizardNativeTag.classList.toggle("is-recommended", recNative);
+  }
+
+  if (elements.wizardCalendarTitle) elements.wizardCalendarTitle.textContent = rec.calendarTitle;
+  if (elements.wizardCalendarDesc) elements.wizardCalendarDesc.textContent = rec.calendarDesc;
+  if (elements.wizardCalendarBullets) {
+    elements.wizardCalendarBullets.innerHTML = rec.calendarBullets
+      .map((item) => `<span class="wizard-bullet-pill">${escapeHtml(item)}</span>`)
+      .join("");
+  }
+  if (elements.wizardCalendarTag) {
+    const recCal = rec.recommended === "calendar";
+    elements.wizardCalendarTag.textContent = recCal ? "本机推荐" : "可选备份";
+    elements.wizardCalendarTag.classList.toggle("is-recommended", recCal);
+  }
+
+  const selectNative = draft === "native";
+  if (elements.wizardOptNative) {
+    elements.wizardOptNative.classList.toggle("is-selected", selectNative);
+    elements.wizardOptNative.setAttribute("aria-checked", selectNative ? "true" : "false");
+  }
+  if (elements.wizardOptCalendar) {
+    elements.wizardOptCalendar.classList.toggle("is-selected", !selectNative);
+    elements.wizardOptCalendar.setAttribute("aria-checked", !selectNative ? "true" : "false");
+  }
+
+  const dedupOn = state.permissionGuide.dedupNativeWhenCalendar !== false;
+  if (elements.wizardDedupRow) {
+    elements.wizardDedupRow.classList.toggle("hidden", selectNative);
+  }
+  if (elements.wizardDedupToggle) {
+    elements.wizardDedupToggle.classList.toggle("is-on", dedupOn);
+    elements.wizardDedupToggle.setAttribute("aria-checked", dedupOn ? "true" : "false");
+  }
+
+  if (elements.islandWizardApply) {
+    elements.islandWizardApply.textContent = selectNative
+      ? "前往开启原生上岛权限"
+      : "一键同步到系统日历";
+  }
+}
+
+function openIslandWizardDialog({ subtitle = "" } = {}) {
+  if (!elements.islandWizardDialog) return;
+  state.wizardDraftMode = getEffectiveDeliveryMode(state.focusStatus);
+  if (elements.islandWizardSubtitle) {
+    elements.islandWizardSubtitle.textContent =
+      subtitle ||
+      "已根据你的机型与系统版本自动推荐最佳方案，之后随时可在「我的」页切换。";
+  }
+  renderIslandWizardDialog();
+  openDialog(elements.islandWizardDialog);
+  refreshFocusStatus();
+}
+
+function markDeliveryWizardSeen() {
+  state.permissionGuide.firstSyncPrompted = true;
+  state.permissionGuide.deliveryWizardVersion = DELIVERY_WIZARD_VERSION;
+  savePermissionGuideState();
+}
+
+function applyIslandWizardChoice() {
+  const chosen =
+    state.wizardDraftMode === "calendar" ? "calendar" : "native";
+  state.permissionGuide.deliveryMode = chosen;
+  markDeliveryWizardSeen();
+  closeDialog(elements.islandWizardDialog);
+
+  if (chosen === "calendar") {
+    syncFocusSchedule({ skipCalendarAutoSync: true });
+    if (state.view !== "mine") {
+      setView("mine");
+    }
+    renderPermissionGuideUi(state.focusStatus);
+    syncCurrentScheduleToCalendar();
+    return;
+  }
+
+  syncFocusSchedule({ skipCalendarAutoSync: true });
+  renderPermissionGuideUi(state.focusStatus);
+  openPermissionGuideDialog();
+}
+
+let upgradeWizardCheckScheduled = false;
+
+function maybePromptIslandWizard({ trigger = "first-sync" } = {}) {
   if (!window.GDUTSchedule?.requestFocusStatus) return;
-  if (state.permissionGuide.firstSyncPrompted) return;
   if (!state.courses.length) return;
+  if (
+    trigger === "upgrade" &&
+    state.permissionGuide.deliveryWizardVersion >= DELIVERY_WIZARD_VERSION
+  ) {
+    return;
+  }
+  if (
+    trigger === "first-sync" &&
+    state.permissionGuide.firstSyncPrompted &&
+    state.permissionGuide.deliveryWizardVersion >= DELIVERY_WIZARD_VERSION
+  ) {
+    return;
+  }
+
   refreshFocusStatus({
     onReady(status) {
-      if (state.permissionGuide.firstSyncPrompted) return;
-      state.permissionGuide.firstSyncPrompted = true;
-      savePermissionGuideState();
+      if (state.permissionGuide.deliveryWizardVersion >= DELIVERY_WIZARD_VERSION) return;
       const model = buildPermissionChecklistModel(status);
-      if (model.pendingItems.length === 0) return;
+      const rec = resolveIslandRecommendation(status);
+      const calSyncedTotal = Number(state.calendarSync?.status?.syncedTotal || 0);
+
+      // Existing users who already have their recommended native island fully configured
+      // or already synced system calendar should not be interrupted by a popup.
+      if (
+        trigger === "upgrade" &&
+        rec.recommended === "native" &&
+        model.pendingItems.length === 0
+      ) {
+        if (!state.permissionGuide.deliveryMode) {
+          state.permissionGuide.deliveryMode = "native";
+        }
+        markDeliveryWizardSeen();
+        renderPermissionGuideUi(status);
+        return;
+      }
+      if (trigger === "upgrade" && calSyncedTotal > 0) {
+        if (!state.permissionGuide.deliveryMode) {
+          state.permissionGuide.deliveryMode = "calendar";
+        }
+        markDeliveryWizardSeen();
+        renderPermissionGuideUi(status);
+        return;
+      }
       if (document.querySelector(".dialog-backdrop:not(.hidden)")) return;
-      openDialog(elements.permissionGuideDialog);
+
+      markDeliveryWizardSeen();
+      const subtitle =
+        trigger === "upgrade"
+          ? `新版本新增「系统日历上岛」与机型智能匹配；已识别本机为 ${rec.brand.label}，推荐下方高亮方案。`
+          : "课表已同步完成！已按你的机型与系统版本自动推荐最适合的上岛与推送方式。";
+      openIslandWizardDialog({ subtitle });
     },
   });
+}
+
+function maybePromptFirstSyncPermissionGuide() {
+  maybePromptIslandWizard({ trigger: "first-sync" });
 }
 
 function triggerPermissionAction(key) {
@@ -1353,6 +1895,8 @@ function renderFocusStatus(status) {
   elements.focusTemplate.textContent =
     status.focusTemplate === "param_v2"
       ? "小米超级岛 param_v2（v1.7 同款写法）"
+      : status.focusTemplate === "originos-live-update"
+        ? "OriginOS 6 原生 Live Update（API 36）"
       : status.focusTemplate === "originos-superx"
         ? "OriginOS notification.superx（官方字段，需场景/合作）"
         : status.focusTemplate === "coloros-live-update"
@@ -3194,7 +3738,52 @@ elements.focusCancel.addEventListener("click", () => {
 elements.focusBgChecklist?.addEventListener("click", handlePermissionChecklistClick);
 elements.focusIslandChecklist?.addEventListener("click", handlePermissionChecklistClick);
 elements.permissionGuideList?.addEventListener("click", handlePermissionChecklistClick);
-elements.minePermissionBannerAction?.addEventListener("click", openPermissionGuideDialog);
+elements.minePermissionBannerAction?.addEventListener("click", () => {
+  if (elements.minePermissionBannerAction?.dataset.bannerAction === "wizard") {
+    openIslandWizardDialog();
+    return;
+  }
+  openPermissionGuideDialog();
+});
+elements.closeIslandWizard?.addEventListener("click", () => {
+  markDeliveryWizardSeen();
+  closeDialog(elements.islandWizardDialog);
+});
+elements.islandWizardLater?.addEventListener("click", () => {
+  markDeliveryWizardSeen();
+  closeDialog(elements.islandWizardDialog);
+});
+elements.islandWizardApply?.addEventListener("click", applyIslandWizardChoice);
+elements.wizardOptNative?.addEventListener("click", () => {
+  state.wizardDraftMode = "native";
+  renderIslandWizardDialog();
+});
+elements.wizardOptCalendar?.addEventListener("click", () => {
+  state.wizardDraftMode = "calendar";
+  renderIslandWizardDialog();
+});
+elements.wizardDedupToggle?.addEventListener("click", () => {
+  state.permissionGuide.dedupNativeWhenCalendar =
+    state.permissionGuide.dedupNativeWhenCalendar === false;
+  savePermissionGuideState();
+  renderIslandWizardDialog();
+  renderCalendarSyncCard();
+  syncFocusSchedule();
+});
+elements.calendarDedupToggle?.addEventListener("click", () => {
+  state.permissionGuide.dedupNativeWhenCalendar =
+    state.permissionGuide.dedupNativeWhenCalendar === false;
+  savePermissionGuideState();
+  renderCalendarSyncCard();
+  if (state.focusStatus) renderPermissionGuideUi(state.focusStatus);
+  syncFocusSchedule();
+  toast(
+    state.permissionGuide.dedupNativeWhenCalendar
+      ? "已开启防重复弹窗，课前/考前仅由系统日历提醒"
+      : "已关闭防重复弹窗，将同时保留 App 与系统日历双提醒",
+  );
+});
+elements.calendarModeWizardBtn?.addEventListener("click", () => openIslandWizardDialog());
 $("#close-permission-guide")?.addEventListener("click", () =>
   closeDialog(elements.permissionGuideDialog),
 );
@@ -3354,7 +3943,11 @@ elements.clearData.addEventListener("click", async () => {
   } catch {
     // Ignore non-Android preview
   }
-  syncFocusSchedule();
+  state.calendarSync.lastKnownSyncedTotal = 0;
+  lastAutoCalendarPayloadJson = "";
+  saveCalendarSyncPrefs();
+  syncFocusSchedule({ skipCalendarAutoSync: true });
+  refreshCalendarSyncStatus();
   if (state.focusStatus) renderPermissionGuideUi(state.focusStatus);
   render();
   renderExams();
@@ -3477,8 +4070,9 @@ for (const backdrop of [
   elements.backgroundAdjustDialog,
   elements.syncUpdateDialog,
   elements.permissionGuideDialog,
+  elements.islandWizardDialog,
 ]) {
-  backdrop.addEventListener("click", (event) => {
+  backdrop?.addEventListener("click", (event) => {
     if (event.target !== backdrop) return;
     if (backdrop === elements.backgroundAdjustDialog) {
       leaveBackgroundAdjustment({ save: false });
@@ -3489,6 +4083,9 @@ for (const backdrop of [
     if (backdrop === elements.restoreSchoolDialog) state.pendingRestoreHidden = [];
     if (backdrop === elements.syncUpdateDialog) {
       elements.syncUpdateDialog.classList.remove("is-stacked");
+    }
+    if (backdrop === elements.islandWizardDialog) {
+      markDeliveryWizardSeen();
     }
     closeDialog(backdrop);
   });
@@ -3534,6 +4131,20 @@ function hydrateStartupState() {
   if (!window.GDUTSchedule?.syncFocusEvents) {
     syncWidgetSnapshot();
   }
+  if (window.GDUTSchedule?.requestCalendarSyncStatus) {
+    refreshCalendarSyncStatus();
+  }
+  if (
+    !upgradeWizardCheckScheduled &&
+    window.GDUTSchedule?.requestFocusStatus &&
+    state.courses.length > 0 &&
+    state.permissionGuide.deliveryWizardVersion < DELIVERY_WIZARD_VERSION
+  ) {
+    upgradeWizardCheckScheduled = true;
+    window.setTimeout(() => {
+      maybePromptIslandWizard({ trigger: "upgrade" });
+    }, 550);
+  }
 }
 
 function handleNativeTasksSynced() {
@@ -3545,6 +4156,577 @@ function handleNativeTasksSynced() {
     syncWidgetSnapshot();
   }
 }
+
+const CALENDAR_SYNC_PREF_KEY = "gdut-calendar-sync-prefs-v1";
+let activeCalendarSyncRequestId = null;
+let calendarSyncTimeoutId = null;
+let autoCalendarSyncTimer = null;
+let lastAutoCalendarPayloadJson = "";
+
+function loadCalendarSyncPrefs() {
+  try {
+    const raw = localStorage.getItem(CALENDAR_SYNC_PREF_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.includeCourses === "boolean") {
+      state.calendarSync.includeCourses = parsed.includeCourses;
+    }
+    if (typeof parsed.includeExams === "boolean") {
+      state.calendarSync.includeExams = parsed.includeExams;
+    }
+    if (typeof parsed.includeTasks === "boolean") {
+      state.calendarSync.includeTasks = parsed.includeTasks;
+    }
+    if (Number.isFinite(Number(parsed.selectedCalendarId))) {
+      state.calendarSync.selectedCalendarId = Number(parsed.selectedCalendarId);
+    }
+    if (Number.isFinite(Number(parsed.lastKnownSyncedTotal))) {
+      state.calendarSync.lastKnownSyncedTotal = Math.max(0, Number(parsed.lastKnownSyncedTotal));
+    }
+  } catch {
+    // Ignore malformed local preferences.
+  }
+}
+
+function saveCalendarSyncPrefs() {
+  try {
+    localStorage.setItem(
+      CALENDAR_SYNC_PREF_KEY,
+      JSON.stringify({
+        includeCourses: Boolean(state.calendarSync.includeCourses),
+        includeExams: Boolean(state.calendarSync.includeExams),
+        includeTasks: Boolean(state.calendarSync.includeTasks),
+        selectedCalendarId: Number(state.calendarSync.selectedCalendarId) || -1,
+        lastKnownSyncedTotal: Math.max(0, Number(state.calendarSync.lastKnownSyncedTotal) || 0),
+      }),
+    );
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function buildCalendarPayloadSnapshot() {
+  loadExamState();
+  ensureTasksLoaded();
+  const { includeCourses, includeExams, includeTasks, selectedCalendarId } = state.calendarSync;
+  const { courseLeadMinutes, examLeadMinutes } = getCalendarSyncReminderMinutes();
+  const events = buildCalendarSyncEvents(state.courses, state.exams, {
+    tasks: state.tasks,
+    firstWeekMonday: mondayForDisplayWeek(1),
+    includeCourses,
+    includeExams,
+    includeTasks,
+    courseLeadMinutes,
+    examLeadMinutes,
+    now: new Date(),
+  });
+  return {
+    events,
+    payload: JSON.stringify({
+      calendarId: selectedCalendarId > 0 ? selectedCalendarId : -1,
+      events,
+    }),
+  };
+}
+
+function flushAutoCalendarSync() {
+  autoCalendarSyncTimer = null;
+  if (state.calendarSync.busy) return;
+  const api = window.GDUTSchedule;
+  if (!api?.syncToSystemCalendarAuto) return;
+  try {
+    const { payload } = buildCalendarPayloadSnapshot();
+    if (payload === lastAutoCalendarPayloadJson) return;
+    lastAutoCalendarPayloadJson = payload;
+    api.syncToSystemCalendarAuto(payload);
+  } catch {
+    // Silent auto-sync must never break normal app flows.
+  }
+}
+
+function scheduleAutoCalendarSync() {
+  if (!window.GDUTSchedule?.syncToSystemCalendarAuto) return;
+  if (autoCalendarSyncTimer !== null) clearTimeout(autoCalendarSyncTimer);
+  autoCalendarSyncTimer = setTimeout(flushAutoCalendarSync, 650);
+}
+
+function resetCalendarClearArm() {
+  if (state.calendarSync.clearTimer) {
+    clearTimeout(state.calendarSync.clearTimer);
+    state.calendarSync.clearTimer = null;
+  }
+  state.calendarSync.clearArmed = false;
+  if (elements.calendarClearBtn) {
+    elements.calendarClearBtn.textContent = "清除已同步日程";
+    elements.calendarClearBtn.classList.remove("calendar-clear-armed");
+  }
+}
+
+function formatCalendarSyncTimestamp(timestamp) {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
+  const d = new Date(timestamp);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (sameDay) return `今天 ${hm}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+function getCalendarSyncReminderMinutes() {
+  const settings = state.reminderSettings || DEFAULT_REMINDER_SETTINGS;
+  return {
+    courseLeadMinutes: Number(settings.leadMinutes ?? 30),
+    examLeadMinutes: Number(settings.examLeadMinutes ?? 30),
+  };
+}
+
+function resolveSelectedCalendarFromStatus(status) {
+  const calendars = Array.isArray(status?.calendars) ? status.calendars : [];
+  if (!calendars.length) return null;
+  const preferredId =
+    state.calendarSync.selectedCalendarId > 0
+      ? state.calendarSync.selectedCalendarId
+      : Number(status?.targetCalendarId || -1);
+  return calendars.find((item) => Number(item.id) === preferredId) || calendars[0];
+}
+
+function renderCalendarSyncCard() {
+  if (!elements.calendarSyncCard) return;
+  const cal = state.calendarSync;
+  const status = cal.status;
+  const isNative = Boolean(window.GDUTSchedule?.syncToSystemCalendar);
+  const brand = resolveBrandGuide(state.focusStatus);
+  const rec = resolveIslandRecommendation(state.focusStatus);
+  const effectiveMode = getEffectiveDeliveryMode(state.focusStatus);
+  const isOrigin = brand.family === "originos";
+  const isCalendarPrimary = effectiveMode === "calendar";
+
+  elements.calendarSyncCard.classList.toggle("is-primary-route", isCalendarPrimary);
+
+  if (elements.calendarSyncKicker) {
+    elements.calendarSyncKicker.textContent =
+      rec.recommended === "calendar"
+        ? isOrigin
+          ? "本机推荐 · vivo 原子岛通道"
+          : `本机推荐 · ${rec.expectLabel}`
+        : isCalendarPrimary
+          ? "当前主通道 · 系统日历"
+          : "系统日历联动（可选备份）";
+  }
+  if (elements.calendarSyncCopy) {
+    elements.calendarSyncCopy.textContent = isOrigin
+      ? "将剩余课程与考试写入手机自带日历。vivo 系统日历自带白名单，到点可直接触发原子岛与锁屏卡片；重复同步自动去重更新，不会改动你的私人日程。"
+      : "将剩余课程与考试写入手机自带日历，可在系统日历、锁屏日程或穿戴设备中统一查看提醒；重复同步自动去重更新，不会改动你的私人日程。";
+  }
+
+  if (elements.calendarSyncCourses) {
+    elements.calendarSyncCourses.classList.toggle("is-selected", cal.includeCourses);
+    elements.calendarSyncCourses.setAttribute("aria-pressed", cal.includeCourses ? "true" : "false");
+  }
+  if (elements.calendarSyncExams) {
+    elements.calendarSyncExams.classList.toggle("is-selected", cal.includeExams);
+    elements.calendarSyncExams.setAttribute("aria-pressed", cal.includeExams ? "true" : "false");
+  }
+  if (elements.calendarSyncTasks) {
+    elements.calendarSyncTasks.classList.toggle("is-selected", cal.includeTasks);
+    elements.calendarSyncTasks.setAttribute("aria-pressed", cal.includeTasks ? "true" : "false");
+  }
+
+  const { courseLeadMinutes, examLeadMinutes } = getCalendarSyncReminderMinutes();
+  if (elements.calendarSyncLead) {
+    elements.calendarSyncLead.textContent = `课前 ${courseLeadMinutes} 分钟 · 考前 ${examLeadMinutes} 分钟 · DDL 按节点`;
+  }
+
+  const calendars = Array.isArray(status?.calendars) ? status.calendars : [];
+  const activeCal = resolveSelectedCalendarFromStatus(status);
+  if (elements.calendarSyncTarget) {
+    elements.calendarSyncTarget.textContent =
+      activeCal?.name ||
+      status?.targetCalendarName ||
+      (isOrigin ? "自动选择 vivo 本地日历" : "自动选择系统本地日历");
+  }
+  if (elements.calendarSyncSwitch) {
+    elements.calendarSyncSwitch.classList.toggle("hidden", calendars.length <= 1);
+  }
+
+  const syncedTotal = Number(status?.syncedTotal || 0);
+  const syncedCourses = Number(status?.syncedCourseCount || 0);
+  const syncedExams = Number(status?.syncedExamCount || 0);
+  const syncedTasks = Number(status?.syncedTaskCount || 0);
+  const hasSynced = syncedTotal > 0;
+  const permissionRevoked = Boolean(isNative && hasSynced && status?.hasPermission === false);
+  const autoOn = Boolean(status?.autoSyncEnabled);
+
+  if (elements.calendarSyncPill) {
+    elements.calendarSyncPill.textContent = cal.busy
+      ? "同步中…"
+      : permissionRevoked
+        ? "权限已关"
+        : hasSynced
+          ? autoOn
+            ? "自动同步中"
+            : "已同步"
+          : isNative
+            ? "未同步"
+            : "App 专属";
+    elements.calendarSyncPill.classList.toggle(
+      "calendar-sync-pill-ready",
+      hasSynced && !cal.busy && !permissionRevoked,
+    );
+  }
+
+  if (elements.calendarSyncStatus) {
+    if (cal.busy) {
+      elements.calendarSyncStatus.textContent = "正在读写系统日历…";
+    } else if (permissionRevoked) {
+      elements.calendarSyncStatus.textContent = `日历权限已关闭（原有 ${syncedTotal} 条日程暂无法自动更新）`;
+    } else if (hasSynced) {
+      const parts = [];
+      if (syncedCourses > 0) parts.push(`${syncedCourses} 节课程`);
+      if (syncedExams > 0) parts.push(`${syncedExams} 场考试`);
+      if (syncedTasks > 0) parts.push(`${syncedTasks} 项 DDL`);
+      const countText = parts.length ? parts.join(" · ") : `${syncedTotal} 条日程`;
+      const timeText = formatCalendarSyncTimestamp(Number(status?.lastSyncAt || 0));
+      elements.calendarSyncStatus.textContent = timeText
+        ? `已写入 ${countText}（${timeText}）`
+        : `已写入 ${countText}`;
+    } else {
+      elements.calendarSyncStatus.textContent = isNative
+        ? "尚未同步到系统日历"
+        : "请在 Android App 中一键同步，或下方导出 .ics";
+    }
+  }
+
+  if (elements.calendarSyncBtn) {
+    const noSelection = !cal.includeCourses && !cal.includeExams && !cal.includeTasks;
+    elements.calendarSyncBtn.disabled = cal.busy || noSelection;
+    elements.calendarSyncBtn.textContent = cal.busy
+      ? "正在写入系统日历…"
+      : hasSynced
+        ? "重新同步更新日程"
+        : "一键同步到系统日历";
+  }
+
+  if (elements.calendarDedupRow) {
+    const showDedup = isNative && (hasSynced || isCalendarPrimary);
+    elements.calendarDedupRow.classList.toggle("hidden", !showDedup);
+    if (elements.calendarDedupToggle) {
+      const dedupOn = state.permissionGuide.dedupNativeWhenCalendar !== false;
+      elements.calendarDedupToggle.classList.toggle("is-on", dedupOn);
+      elements.calendarDedupToggle.setAttribute("aria-checked", dedupOn ? "true" : "false");
+    }
+  }
+
+  if (elements.calendarClearBtn) {
+    elements.calendarClearBtn.classList.toggle("hidden", !isNative || !hasSynced);
+    elements.calendarClearBtn.disabled = cal.busy;
+  }
+
+  if (elements.calendarSyncError) {
+    elements.calendarSyncError.textContent = cal.error || "";
+  }
+}
+
+function handleCalendarSyncNativeEvent(event) {
+  const detail = event?.detail;
+  if (!detail || typeof detail !== "object") return;
+  const prevDedup = isCalendarPrimaryDedupActive();
+  const effectiveSyncedTotal =
+    detail.hasPermission === false ? 0 : Number(detail.syncedTotal || 0);
+  if (detail.action === "auto-sync") {
+    state.calendarSync.status = detail;
+    if (state.calendarSync.lastKnownSyncedTotal !== effectiveSyncedTotal) {
+      state.calendarSync.lastKnownSyncedTotal = effectiveSyncedTotal;
+      saveCalendarSyncPrefs();
+    }
+    renderCalendarSyncCard();
+    if (state.focusStatus) renderPermissionGuideUi(state.focusStatus);
+    syncFocusSchedule({ skipCalendarAutoSync: true });
+    return;
+  }
+  if (
+    activeCalendarSyncRequestId &&
+    detail.requestId &&
+    detail.requestId !== activeCalendarSyncRequestId
+  ) {
+    return;
+  }
+  if (calendarSyncTimeoutId) {
+    clearTimeout(calendarSyncTimeoutId);
+    calendarSyncTimeoutId = null;
+  }
+  activeCalendarSyncRequestId = null;
+  state.calendarSync.busy = false;
+  state.calendarSync.status = detail;
+  if (state.calendarSync.lastKnownSyncedTotal !== effectiveSyncedTotal) {
+    state.calendarSync.lastKnownSyncedTotal = effectiveSyncedTotal;
+    saveCalendarSyncPrefs();
+  }
+
+  const activeCal = resolveSelectedCalendarFromStatus(detail);
+  if (activeCal && state.calendarSync.selectedCalendarId <= 0) {
+    state.calendarSync.selectedCalendarId = Number(activeCal.id);
+    saveCalendarSyncPrefs();
+  }
+
+  if (detail.action === "status") {
+    if (prevDedup !== isCalendarPrimaryDedupActive()) {
+      syncFocusSchedule({ skipCalendarAutoSync: true });
+    }
+  } else if (detail.action === "sync") {
+    if (detail.ok) {
+      state.calendarSync.error = "";
+      if (!state.permissionGuide.deliveryMode) {
+        state.permissionGuide.deliveryMode = "calendar";
+        savePermissionGuideState();
+      }
+      resetCalendarClearArm();
+      const parts = [];
+      if (detail.syncedCourseCount > 0) parts.push(`${detail.syncedCourseCount} 节课程`);
+      if (detail.syncedExamCount > 0) parts.push(`${detail.syncedExamCount} 场考试`);
+      if (detail.syncedTaskCount > 0) parts.push(`${detail.syncedTaskCount} 项 DDL`);
+      const summary = parts.length ? parts.join("、") : `${detail.writtenCount || 0} 条日程`;
+      const expected = Number(detail.expectedCount || 0);
+      const written = Number(detail.writtenCount || 0);
+      if (expected > 0 && written < expected) {
+        toast(`已同步 ${written}/${expected} 条到「${detail.targetCalendarName || "系统日历"}」（部分被系统日历忽略）`);
+      } else {
+        toast(`已同步 ${summary}到「${detail.targetCalendarName || "系统日历"}」，后续变更将自动更新`);
+      }
+      syncFocusSchedule({ skipCalendarAutoSync: true });
+    } else {
+      state.calendarSync.error = detail.error || "同步系统日历失败，请稍后重试。";
+      toast(state.calendarSync.error);
+    }
+  } else if (detail.action === "clear") {
+    resetCalendarClearArm();
+    if (detail.ok) {
+      state.calendarSync.error = "";
+      lastAutoCalendarPayloadJson = "";
+      toast("已清除本 App 同步的系统日历日程");
+      syncFocusSchedule({ skipCalendarAutoSync: true });
+    } else {
+      state.calendarSync.error = detail.error || "清除失败，请稍后重试。";
+      toast(state.calendarSync.error);
+    }
+  }
+
+  renderCalendarSyncCard();
+  if (state.focusStatus) {
+    renderPermissionGuideUi(state.focusStatus);
+  }
+}
+
+function refreshCalendarSyncStatus() {
+  const api = window.GDUTSchedule;
+  if (!api?.requestCalendarSyncStatus) {
+    renderCalendarSyncCard();
+    return;
+  }
+  const requestId = `cal-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  try {
+    api.requestCalendarSyncStatus(requestId);
+  } catch {
+    renderCalendarSyncCard();
+  }
+}
+
+function syncCurrentScheduleToCalendar() {
+  if (state.calendarSync.busy) return;
+  const { includeCourses, includeExams, includeTasks } = state.calendarSync;
+  if (!includeCourses && !includeExams && !includeTasks) {
+    toast("请至少勾选课程、考试或待办 DDL 中的一项");
+    return;
+  }
+  const { events, payload } = buildCalendarPayloadSnapshot();
+  if (!events.length) {
+    state.calendarSync.error = "当前没有未结束的课程、考试或待办 DDL 可同步。";
+    renderCalendarSyncCard();
+    toast("暂无剩余日程可同步");
+    return;
+  }
+
+  const api = window.GDUTSchedule;
+  if (!api?.syncToSystemCalendar) {
+    state.calendarSync.error = "一键直写系统日历仅在 Android App 内生效；可点下方「导出带提醒 .ics」。";
+    renderCalendarSyncCard();
+    toast("请在 Android App 中使用一键同步");
+    return;
+  }
+
+  const requestId = `cal-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  activeCalendarSyncRequestId = requestId;
+  state.calendarSync.busy = true;
+  state.calendarSync.error = "";
+  resetCalendarClearArm();
+  renderCalendarSyncCard();
+
+  if (calendarSyncTimeoutId) clearTimeout(calendarSyncTimeoutId);
+  calendarSyncTimeoutId = setTimeout(() => {
+    if (activeCalendarSyncRequestId !== requestId) return;
+    activeCalendarSyncRequestId = null;
+    state.calendarSync.busy = false;
+    state.calendarSync.error = "系统日历响应超时，请稍后再试。";
+    renderCalendarSyncCard();
+  }, 30_000);
+
+  try {
+    lastAutoCalendarPayloadJson = payload;
+    api.syncToSystemCalendar(payload, requestId);
+  } catch {
+    clearTimeout(calendarSyncTimeoutId);
+    calendarSyncTimeoutId = null;
+    activeCalendarSyncRequestId = null;
+    state.calendarSync.busy = false;
+    state.calendarSync.error = "无法调用系统日历接口，请稍后重试。";
+    renderCalendarSyncCard();
+  }
+}
+
+function clearSyncedSystemCalendar() {
+  if (state.calendarSync.busy) return;
+  if (!state.calendarSync.clearArmed) {
+    state.calendarSync.clearArmed = true;
+    if (elements.calendarClearBtn) {
+      elements.calendarClearBtn.textContent = "再点一次确认清除";
+      elements.calendarClearBtn.classList.add("calendar-clear-armed");
+    }
+    state.calendarSync.clearTimer = setTimeout(resetCalendarClearArm, 3500);
+    return;
+  }
+
+  resetCalendarClearArm();
+  const api = window.GDUTSchedule;
+  if (!api?.clearSystemCalendar) return;
+
+  const requestId = `cal-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  activeCalendarSyncRequestId = requestId;
+  state.calendarSync.busy = true;
+  state.calendarSync.error = "";
+  renderCalendarSyncCard();
+
+  if (calendarSyncTimeoutId) clearTimeout(calendarSyncTimeoutId);
+  calendarSyncTimeoutId = setTimeout(() => {
+    if (activeCalendarSyncRequestId !== requestId) return;
+    activeCalendarSyncRequestId = null;
+    state.calendarSync.busy = false;
+    state.calendarSync.error = "清除日历超时，请重试。";
+    renderCalendarSyncCard();
+  }, 12_000);
+
+  try {
+    api.clearSystemCalendar(requestId);
+  } catch {
+    clearTimeout(calendarSyncTimeoutId);
+    calendarSyncTimeoutId = null;
+    activeCalendarSyncRequestId = null;
+    state.calendarSync.busy = false;
+    state.calendarSync.error = "无法调用系统日历清除接口。";
+    renderCalendarSyncCard();
+  }
+}
+
+function exportCalendarIcsFile() {
+  loadExamState();
+  ensureTasksLoaded();
+  const { includeCourses, includeExams, includeTasks } = state.calendarSync;
+  const courses = includeCourses ? state.courses : [];
+  const exams = includeExams ? state.exams : [];
+  const tasks = includeTasks ? state.tasks : [];
+  if (!courses.length && !exams.length && !tasks.length) {
+    toast("暂无可导出的课程、考试或待办 DDL");
+    return;
+  }
+  const { courseLeadMinutes, examLeadMinutes } = getCalendarSyncReminderMinutes();
+  const ics = toIcs(courses, mondayForDisplayWeek(1), {
+    exams,
+    tasks,
+    courseLeadMinutes,
+    examLeadMinutes,
+    includeAlarms: true,
+  });
+  const filename = `gdut-schedule-${state.semester || SEMESTER}.ics`;
+  if (window.GDUTSchedule?.exportIcsFile) {
+    const started = window.GDUTSchedule.exportIcsFile(filename, ics);
+    toast(started ? "请选择保存位置，保存后用系统日历打开即可导入" : "导出日历文件失败");
+    return;
+  }
+  try {
+    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast("已导出带提醒的 .ics 日历文件");
+  } catch {
+    toast("导出日历文件失败");
+  }
+}
+
+function cycleTargetCalendar() {
+  const calendars = Array.isArray(state.calendarSync.status?.calendars)
+    ? state.calendarSync.status.calendars
+    : [];
+  if (calendars.length <= 1) return;
+  const active = resolveSelectedCalendarFromStatus(state.calendarSync.status);
+  const currentIndex = calendars.findIndex((item) => Number(item.id) === Number(active?.id));
+  const next = calendars[(currentIndex + 1) % calendars.length];
+  if (!next) return;
+  state.calendarSync.selectedCalendarId = Number(next.id);
+  saveCalendarSyncPrefs();
+  renderCalendarSyncCard();
+  lastAutoCalendarPayloadJson = "";
+  const hadSynced = Number(state.calendarSync.status?.syncedTotal || 0) > 0;
+  scheduleAutoCalendarSync();
+  toast(
+    hadSynced
+      ? `已切换为「${next.name}」，正在把日程迁移过去…`
+      : `已切换目标日历：${next.name}`,
+  );
+}
+
+window.addEventListener("gdut-calendar-sync", handleCalendarSyncNativeEvent);
+
+elements.calendarSyncCourses?.addEventListener("click", () => {
+  state.calendarSync.includeCourses = !state.calendarSync.includeCourses;
+  saveCalendarSyncPrefs();
+  renderCalendarSyncCard();
+  syncFocusSchedule();
+});
+
+elements.calendarSyncExams?.addEventListener("click", () => {
+  state.calendarSync.includeExams = !state.calendarSync.includeExams;
+  saveCalendarSyncPrefs();
+  renderCalendarSyncCard();
+  syncFocusSchedule();
+});
+
+elements.calendarSyncTasks?.addEventListener("click", () => {
+  state.calendarSync.includeTasks = !state.calendarSync.includeTasks;
+  saveCalendarSyncPrefs();
+  renderCalendarSyncCard();
+  syncFocusSchedule();
+});
+
+elements.calendarSyncSwitch?.addEventListener("click", cycleTargetCalendar);
+elements.calendarSyncBtn?.addEventListener("click", syncCurrentScheduleToCalendar);
+elements.calendarExportIcsBtn?.addEventListener("click", exportCalendarIcsFile);
+elements.calendarClearBtn?.addEventListener("click", clearSyncedSystemCalendar);
+
+elements.focusCalendarBridgeBtn?.addEventListener("click", () => {
+  if (!elements.calendarSyncCard) return;
+  elements.calendarSyncCard.scrollIntoView({ behavior: "smooth", block: "center" });
+  elements.calendarSyncCard.classList.add("is-highlighted");
+  setTimeout(() => elements.calendarSyncCard?.classList.remove("is-highlighted"), 1600);
+});
 
 window.onNativeTasksUpdated = handleNativeTasksSynced;
 window.onNativeFocusResume = () => {
@@ -3562,6 +4744,9 @@ window.onNativeFocusResume = () => {
         }
       },
     });
+    if (state.view === "mine") {
+      refreshCalendarSyncStatus();
+    }
   }
 };
 
@@ -3586,6 +4771,12 @@ document.addEventListener("visibilitychange", () => {
     syncWidgetSnapshot();
   }
   handleNativeTasksSynced();
+  if (
+    state.permissionGuide.deliveryMode === "calendar" &&
+    window.GDUTSchedule?.requestCalendarSyncStatus
+  ) {
+    refreshCalendarSyncStatus();
+  }
 });
 
 function formatSemesterHeading(code = SEMESTER) {
@@ -3603,6 +4794,7 @@ for (const node of document.querySelectorAll("[data-semester-label]")) {
 
 initializeTheme();
 loadPermissionGuideState();
+loadCalendarSyncPrefs();
 setFocusTestScene("course");
 state.weekendMode = loadWeekendMode();
 syncBackgroundPreviewRatio();

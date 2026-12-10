@@ -377,7 +377,7 @@ export function formatCourseTime(course) {
   return `${DAY_NAMES[course.weekday] || ""} 第${course.startPeriod}-${course.endPeriod}节`;
 }
 
-function clockForPeriod(period, edge) {
+export function clockForPeriod(period, edge) {
   return PERIOD_TIMES.find((item) => item.period === Number(period))?.[edge] || "";
 }
 
@@ -944,13 +944,245 @@ function escapeIcsText(value) {
     .replace(/,/g, "\\,");
 }
 
-export function toIcs(courses, firstWeekMonday = getFirstWeekMonday()) {
+function resolveCourseWindow(course, baseMonday) {
+  if (!course || !course.week || !course.weekday || !course.startPeriod) return null;
+  const startClock = clockForPeriod(course.startPeriod, "start");
+  const endClock = clockForPeriod(course.endPeriod || course.startPeriod, "end");
+  if (!startClock || !endClock) return null;
+  const explicitDate = parseDateKey(course.dateKey);
+  const date = explicitDate ? new Date(explicitDate) : new Date(baseMonday);
+  if (!explicitDate) {
+    if (Number.isNaN(date.getTime())) return null;
+    date.setDate(baseMonday.getDate() + (course.week - 1) * 7 + (course.weekday - 1));
+  }
+  const [startHour, startMinute] = startClock.split(":").map(Number);
+  const [endHour, endMinute] = endClock.split(":").map(Number);
+  const start = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+    startHour,
+    startMinute,
+    0,
+    0,
+  );
+  const end = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+    endHour,
+    endMinute,
+    0,
+    0,
+  );
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
+    return null;
+  }
+  return { start, end, startClock, endClock };
+}
+
+function resolveExamWindow(exam) {
+  if (!exam) return null;
+  let startAt = Number(exam.startAt);
+  let endAt = Number(exam.endAt);
+  if (!Number.isFinite(startAt) || startAt <= 0) {
+    const match = String(exam.date || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return null;
+    const clockMatch = String(exam.time || "").match(
+      /(\d{1,2}):(\d{2})(?:\s*[-–~]\s*(\d{1,2}):(\d{2}))?/,
+    );
+    if (!clockMatch) return null;
+    const y = Number(match[1]);
+    const m = Number(match[2]) - 1;
+    const d = Number(match[3]);
+    startAt = new Date(y, m, d, Number(clockMatch[1]), Number(clockMatch[2]), 0, 0).getTime();
+    if (clockMatch[3] != null) {
+      endAt = new Date(y, m, d, Number(clockMatch[3]), Number(clockMatch[4]), 0, 0).getTime();
+    }
+  }
+  if (!Number.isFinite(startAt) || startAt <= 0) return null;
+  if (!Number.isFinite(endAt) || endAt <= startAt) {
+    endAt = startAt + 120 * 60 * 1000;
+  }
+  return { start: new Date(startAt), end: new Date(endAt) };
+}
+
+function resolveTaskDueAt(task) {
+  if (!task || task.done) return null;
+  const direct = Number(task.dueAt);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const dateObj = parseDateKey(task.dueDate);
+  if (!dateObj) return null;
+  const clock = String(task.dueTime || "23:59").match(/^(\d{1,2}):(\d{2})$/);
+  const h = clock ? Number(clock[1]) : 23;
+  const m = clock ? Number(clock[2]) : 59;
+  return new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate(), h, m, 0, 0).getTime();
+}
+
+function buildTaskCalendarReminderMinutes(task, startAt, dueAt, nowMs) {
+  const rawMilestones = Array.isArray(task?.milestones)
+    ? task.milestones
+    : ["7d", "3d", "1d", "0d"];
+  if (rawMilestones.length === 0) return [];
+  const dayMap = { "7d": 7, "3d": 3, "1d": 1, "0d": 0 };
+  const dueDate = new Date(dueAt);
+  const minutesSet = new Set();
+
+  // 2-hour sprint reminder before dueAt (relative to startAt = dueAt - 30min => 90min).
+  const sprintAt = dueAt - 120 * 60 * 1000;
+  if (sprintAt > nowMs) {
+    const sprintMinutes = Math.max(0, Math.round((startAt - sprintAt) / 60000));
+    minutesSet.add(sprintMinutes);
+  }
+
+  for (const key of rawMilestones) {
+    if (!(key in dayMap)) continue;
+    const daysBefore = dayMap[key];
+    const morning = new Date(
+      dueDate.getFullYear(),
+      dueDate.getMonth(),
+      dueDate.getDate() - daysBefore,
+      9,
+      0,
+      0,
+      0,
+    ).getTime();
+    if (morning <= nowMs) continue;
+    // Skip morning reminder if it is within 60 minutes of startAt (sprint already covers it).
+    if (morning >= startAt - 60 * 60 * 1000) continue;
+    const mins = Math.round((startAt - morning) / 60000);
+    if (mins >= 0 && mins <= 14 * 24 * 60) {
+      minutesSet.add(mins);
+    }
+  }
+
+  // Fallback for urgent DDLs already inside the final 2-hour window:
+  // still alert at startAt (dueAt - 30min) instead of silently posting zero reminders.
+  if (minutesSet.size === 0) {
+    minutesSet.add(0);
+  }
+
+  return [...minutesSet].sort((a, b) => a - b);
+}
+
+export function buildCalendarSyncEvents(
+  courses = [],
+  exams = [],
+  {
+    tasks = [],
+    firstWeekMonday = getFirstWeekMonday(),
+    includeCourses = true,
+    includeExams = true,
+    includeTasks = true,
+    courseLeadMinutes = 30,
+    examLeadMinutes = 30,
+    now = new Date(),
+  } = {},
+) {
+  const baseMonday = dateAtMidnight(firstWeekMonday);
+  const nowMs = new Date(now).getTime();
+  const safeCourseLead = Math.max(0, Math.min(1440, Math.round(Number(courseLeadMinutes) || 0)));
+  const safeExamLead = Math.max(0, Math.min(1440, Math.round(Number(examLeadMinutes) || 0)));
+  const events = [];
+
+  if (includeCourses && Array.isArray(courses)) {
+    for (const course of courses) {
+      const win = resolveCourseWindow(course, baseMonday);
+      if (!win || win.end.getTime() <= nowMs) continue;
+      const location =
+        course.room ||
+        String(course.content || "").split(/[，,。\r\n]/)[0].trim();
+      const descParts = [
+        `第${course.week}周 · ${win.startClock}-${win.endClock}`,
+        course.teacher ? `教师：${course.teacher}` : "",
+        course.classes ? `教学班：${course.classes}` : "",
+        "由「广工课表」同步",
+      ].filter(Boolean);
+      events.push({
+        kind: "course",
+        title: String(course.name || "课程").trim() || "课程",
+        location,
+        description: descParts.join("\n"),
+        startAt: win.start.getTime(),
+        endAt: win.end.getTime(),
+        reminderMinutes: safeCourseLead,
+      });
+    }
+  }
+
+  if (includeExams && Array.isArray(exams)) {
+    for (const exam of exams) {
+      const win = resolveExamWindow(exam);
+      if (!win || win.end.getTime() <= nowMs) continue;
+      const titleName = String(exam.course || exam.name || "考试").trim() || "考试";
+      const descParts = [
+        exam.time ? `时间：${exam.date || ""} ${exam.time}`.trim() : "",
+        exam.location ? `考场：${exam.location}` : "",
+        exam.campus ? `校区：${exam.campus}` : "",
+        exam.form ? `形式：${exam.form}` : "",
+        exam.teachers ? `监考：${exam.teachers}` : "",
+        "由「广工课表」同步",
+      ].filter(Boolean);
+      events.push({
+        kind: "exam",
+        title: `考试 · ${titleName}`,
+        location: String(exam.location || "").trim(),
+        description: descParts.join("\n"),
+        startAt: win.start.getTime(),
+        endAt: win.end.getTime(),
+        reminderMinutes: safeExamLead,
+      });
+    }
+  }
+
+  if (includeTasks && Array.isArray(tasks)) {
+    for (const task of tasks) {
+      const dueAt = resolveTaskDueAt(task);
+      if (!dueAt || dueAt <= nowMs) continue;
+      const startAt = dueAt - 30 * 60 * 1000;
+      const titleName = String(task.title || "待办 DDL").trim() || "待办 DDL";
+      const descParts = [
+        `截止时间：${task.dueDate || ""} ${task.dueTime || "23:59"}`.trim(),
+        task.course ? `关联课程：${task.course}` : "",
+        task.note ? `备注：${task.note}` : "",
+        "由「广工课表」同步",
+      ].filter(Boolean);
+      events.push({
+        kind: "task",
+        taskId: String(task.id || ""),
+        title: `DDL · ${titleName}`,
+        location: String(task.course || "").trim(),
+        description: descParts.join("\n"),
+        startAt,
+        endAt: dueAt,
+        reminderMinutesList: buildTaskCalendarReminderMinutes(task, startAt, dueAt, nowMs),
+      });
+    }
+  }
+
+  events.sort((a, b) => a.startAt - b.startAt || a.endAt - b.endAt);
+  return events;
+}
+
+export function toIcs(
+  courses,
+  firstWeekMonday = getFirstWeekMonday(),
+  {
+    exams = [],
+    tasks = [],
+    courseLeadMinutes = 30,
+    examLeadMinutes = 30,
+    includeAlarms = true,
+  } = {},
+) {
   const baseMonday = dateAtMidnight(firstWeekMonday);
   const pad = (value) => String(value).padStart(2, "0");
   const stamp = (date) =>
     `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}T${pad(date.getUTCHours())}${pad(
       date.getUTCMinutes(),
     )}00Z`;
+  const safeCourseLead = Math.max(0, Math.min(1440, Math.round(Number(courseLeadMinutes) || 0)));
+  const safeExamLead = Math.max(0, Math.min(1440, Math.round(Number(examLeadMinutes) || 0)));
 
   const lines = [
     "BEGIN:VCALENDAR",
@@ -960,39 +1192,9 @@ export function toIcs(courses, firstWeekMonday = getFirstWeekMonday()) {
     "METHOD:PUBLISH",
   ];
 
-  for (const course of courses) {
-    if (!course.week || !course.weekday || !course.startPeriod) continue;
-    const startClock = clockForPeriod(course.startPeriod, "start");
-    const endClock = clockForPeriod(course.endPeriod, "end");
-    if (!startClock || !endClock) continue;
-    const explicitDate = parseDateKey(course.dateKey);
-    const date = explicitDate
-      ? new Date(explicitDate)
-      : new Date(baseMonday);
-    if (!explicitDate) {
-      if (Number.isNaN(date.getTime())) continue;
-      date.setDate(baseMonday.getDate() + (course.week - 1) * 7 + (course.weekday - 1));
-    }
-    const [startHour, startMinute] = startClock.split(":").map(Number);
-    const [endHour, endMinute] = endClock.split(":").map(Number);
-    const start = new Date(
-      date.getFullYear(),
-      date.getMonth(),
-      date.getDate(),
-      startHour,
-      startMinute,
-      0,
-      0,
-    );
-    const end = new Date(
-      date.getFullYear(),
-      date.getMonth(),
-      date.getDate(),
-      endHour,
-      endMinute,
-      0,
-      0,
-    );
+  for (const course of courses || []) {
+    const win = resolveCourseWindow(course, baseMonday);
+    if (!win) continue;
 
     const title = `${course.name}${course.teacher ? ` - ${course.teacher}` : ""}`;
     const location =
@@ -1002,17 +1204,124 @@ export function toIcs(courses, firstWeekMonday = getFirstWeekMonday()) {
       "BEGIN:VEVENT",
       `UID:${course.id}-${course.week}-${course.weekday}-${course.startPeriod}-${course.endPeriod}@gdut-schedule`,
       `DTSTAMP:${stamp(new Date())}`,
-      `DTSTART:${stamp(start)}`,
-      `DTEND:${stamp(end)}`,
+      `DTSTART:${stamp(win.start)}`,
+      `DTEND:${stamp(win.end)}`,
       `SUMMARY:${escapeIcsText(title)}`,
       `LOCATION:${escapeIcsText(location)}`,
       `DESCRIPTION:${escapeIcsText(`第${course.week}周\n${course.classes || ""}`)}`,
-      "END:VEVENT",
     );
+    if (includeAlarms && safeCourseLead > 0) {
+      lines.push(
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        `TRIGGER:-PT${safeCourseLead}M`,
+        `DESCRIPTION:${escapeIcsText(`${course.name || "课程"}即将开始`)}`,
+        "END:VALARM",
+      );
+    }
+    lines.push("END:VEVENT");
+  }
+
+  for (const exam of exams || []) {
+    const win = resolveExamWindow(exam);
+    if (!win) continue;
+    const examTitle = `考试 · ${exam.course || exam.name || "未命名考试"}`;
+    const examLoc = String(exam.location || "").trim();
+    const examDesc = [
+      exam.time ? `时间：${exam.date || ""} ${exam.time}`.trim() : "",
+      examLoc ? `考场：${examLoc}` : "",
+      exam.teachers ? `监考：${exam.teachers}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    lines.push(
+      "BEGIN:VEVENT",
+      `UID:exam-${exam.id || win.start.getTime()}@gdut-schedule`,
+      `DTSTAMP:${stamp(new Date())}`,
+      `DTSTART:${stamp(win.start)}`,
+      `DTEND:${stamp(win.end)}`,
+      `SUMMARY:${escapeIcsText(examTitle)}`,
+      `LOCATION:${escapeIcsText(examLoc)}`,
+      `DESCRIPTION:${escapeIcsText(examDesc)}`,
+    );
+    if (includeAlarms && safeExamLead > 0) {
+      lines.push(
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        `TRIGGER:-PT${safeExamLead}M`,
+        `DESCRIPTION:${escapeIcsText(`${examTitle}即将开始`)}`,
+        "END:VALARM",
+      );
+    }
+    lines.push("END:VEVENT");
+  }
+
+  const nowMs = Date.now();
+  for (const task of tasks || []) {
+    const dueAt = resolveTaskDueAt(task);
+    if (!dueAt) continue;
+    const startAt = dueAt - 30 * 60 * 1000;
+    const taskTitle = `DDL · ${task.title || "待办任务"}`;
+    const taskLoc = String(task.course || "").trim();
+    const taskDesc = [
+      `截止时间：${task.dueDate || ""} ${task.dueTime || "23:59"}`.trim(),
+      taskLoc ? `关联课程：${taskLoc}` : "",
+      task.note ? `备注：${task.note}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    lines.push(
+      "BEGIN:VEVENT",
+      `UID:task-${task.id || dueAt}@gdut-schedule`,
+      `DTSTAMP:${stamp(new Date())}`,
+      `DTSTART:${stamp(new Date(startAt))}`,
+      `DTEND:${stamp(new Date(dueAt))}`,
+      `SUMMARY:${escapeIcsText(taskTitle)}`,
+      `LOCATION:${escapeIcsText(taskLoc)}`,
+      `DESCRIPTION:${escapeIcsText(taskDesc)}`,
+    );
+    if (includeAlarms) {
+      const reminderList = buildTaskCalendarReminderMinutes(task, startAt, dueAt, nowMs);
+      for (const mins of reminderList) {
+        lines.push(
+          "BEGIN:VALARM",
+          "ACTION:DISPLAY",
+          `TRIGGER:-PT${mins}M`,
+          `DESCRIPTION:${escapeIcsText(`${taskTitle} 即将截止`)}`,
+          "END:VALARM",
+        );
+      }
+    }
+    lines.push("END:VEVENT");
   }
 
   lines.push("END:VCALENDAR");
-  return lines.join("\r\n");
+  return lines.map(foldIcsLine).join("\r\n");
+}
+
+function foldIcsLine(line) {
+  const text = String(line || "");
+  if (text.length <= 25) return text;
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).length <= 75) return text;
+  const chunks = [];
+  let current = "";
+  let currentBytes = 0;
+  let limit = 75;
+  for (const ch of text) {
+    const chBytes = encoder.encode(ch).length;
+    if (currentBytes + chBytes > limit && current) {
+      chunks.push(current);
+      current = " " + ch;
+      currentBytes = 1 + chBytes;
+      limit = 75;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.join("\r\n");
 }
 
 export function escapeHtml(value) {

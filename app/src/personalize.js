@@ -1209,7 +1209,110 @@ function bindWidgetAppearanceControls() {
   let draftScale = 100;
   let draftOffsetX = 0;
   let draftOffsetY = 0;
+  let previewTemplateIdx = 0;
+  const WIDGET_PREVIEW_TEMPLATES = [
+    { id: "three-compact", name: "今明·DDL", sizeLabel: "2×4", sizeClass: "size-2x4" },
+    { id: "three-large", name: "全景课表", sizeLabel: "3×4", sizeClass: "size-3x4" },
+    { id: "week-grid-4x4", name: "周课表网格", sizeLabel: "4×4", sizeClass: "size-4x4" },
+    { id: "daily-4x4", name: "每日课表", sizeLabel: "4×4", sizeClass: "size-4x4" },
+    { id: "today-tomorrow", name: "今明课表", sizeLabel: "2×4", sizeClass: "size-2x4" },
+    { id: "course-compact", name: "今日课表", sizeLabel: "2×2", sizeClass: "size-2x2" },
+    { id: "todo-compact", name: "待办DDL", sizeLabel: "2×2", sizeClass: "size-2x2" },
+  ];
   renderWidgetAppearanceState(current);
+
+  const renderTemplateBody = (tplId) => {
+    if (tplId === "three-compact") {
+      return `<div class="widget-preview-top"><strong>第 15 周 · 周四</strong><span>今 2 · 明 1 · 待 2</span></div>
+        <div class="widget-preview-cols">
+          <div class="widget-preview-col"><span class="widget-preview-col-label">今日课程</span><div class="widget-preview-pill"><b>数字图像处理</b><small>1-2节 · 教2-527</small></div></div>
+          <div class="widget-preview-col"><span class="widget-preview-col-label">事项 DDL</span><div class="widget-preview-pill"><b>○ 实验报告</b><small>今晚 23:59</small></div></div>
+        </div>`;
+    }
+    if (tplId === "three-large") {
+      return `<div class="widget-preview-top"><strong>第 15 周 · 周四</strong><span>全景三栏</span></div>
+        <div class="widget-preview-cols-3">
+          <div class="widget-preview-col"><span class="widget-preview-col-label">今日</span><div class="widget-preview-pill"><b>图像处理</b><small>08:30</small></div><div class="widget-preview-pill"><b>习概</b><small>10:25</small></div></div>
+          <div class="widget-preview-col"><span class="widget-preview-col-label">明日</span><div class="widget-preview-pill"><b>形势政策</b><small>10:25</small></div><div class="widget-preview-pill"><b>软件工程</b><small>13:50</small></div></div>
+          <div class="widget-preview-col"><span class="widget-preview-col-label">DDL</span><div class="widget-preview-pill"><b>○ 作业</b><small>明 20:00</small></div><div class="widget-preview-pill"><b>○ 汇报</b><small>周五</small></div></div>
+        </div>`;
+    }
+    if (tplId === "week-grid-4x4") {
+      return `<div class="widget-preview-top"><strong>第 15 周 · 周四</strong><span>周一–周四</span></div>
+        <div class="wg-preview-mini">
+          <div></div><div class="wg-preview-h">一</div><div class="wg-preview-h">二</div><div class="wg-preview-h">三</div><div class="wg-preview-h is-today">四</div>
+          <div class="wg-preview-t">08:30</div>
+          <div class="wg-preview-c wg-preview-cell-teal">图像处理</div>
+          <div class="wg-preview-c wg-preview-cell-empty"></div>
+          <div class="wg-preview-c wg-preview-cell-teal">形势政策</div>
+          <div class="wg-preview-c wg-preview-cell-empty"></div>
+          <div class="wg-preview-t">10:25</div>
+          <div class="wg-preview-c wg-preview-cell-pink">习概</div>
+          <div class="wg-preview-c wg-preview-cell-empty"></div>
+          <div class="wg-preview-c wg-preview-cell-empty"></div>
+          <div class="wg-preview-c wg-preview-cell-empty"></div>
+          <div class="wg-preview-t">13:50</div>
+          <div class="wg-preview-c wg-preview-cell-amber">毛概</div>
+          <div class="wg-preview-c wg-preview-cell-empty"></div>
+          <div class="wg-preview-c wg-preview-cell-empty"></div>
+          <div class="wg-preview-c wg-preview-cell-empty"></div>
+        </div>`;
+    }
+    if (tplId === "daily-4x4") {
+      return `<div class="widget-preview-top"><strong>今天 / 星期四</strong><span>第 15 周</span></div>
+        <div class="widget-preview-stack">
+          <div class="widget-preview-pill"><b>08:30 · 数字图像处理</b><small>第1-2节 ｜ 教2-527</small></div>
+          <div class="widget-preview-pill"><b>10:25 · 计算机网络</b><small>第3-4节 ｜ 教4-201</small></div>
+          <div class="widget-preview-pill"><b>13:50 · 软件工程</b><small>第5-6节 ｜ 实验楼</small></div>
+        </div>`;
+    }
+    if (tplId === "today-tomorrow") {
+      return `<div class="widget-preview-top"><strong>今明课表</strong><span>第 15 周</span></div>
+        <div class="widget-preview-cols">
+          <div class="widget-preview-col"><span class="widget-preview-col-label">今天</span><div class="widget-preview-pill"><b>图像处理</b><small>1-2节 · 教2-527</small></div></div>
+          <div class="widget-preview-col"><span class="widget-preview-col-label">明天</span><div class="widget-preview-pill"><b>软件工程</b><small>3-4节 · 教1-308</small></div></div>
+        </div>`;
+    }
+    if (tplId === "course-compact") {
+      return `<div class="widget-preview-top"><strong>今日课表</strong><span>2 节</span></div>
+        <div class="widget-preview-stack">
+          <div class="widget-preview-pill"><b>数字图像处理</b><small>08:30 · 教2-527</small></div>
+          <div class="widget-preview-pill"><b>计算机网络</b><small>10:25 · 教4-201</small></div>
+        </div>`;
+    }
+    return `<div class="widget-preview-top"><strong>待办 DDL</strong><span>2 项</span></div>
+      <div class="widget-preview-stack">
+        <div class="widget-preview-pill"><b>○ 实验报告</b><small>今晚 23:59</small></div>
+        <div class="widget-preview-pill"><b>○ 组会汇报</b><small>明 14:00</small></div>
+      </div>`;
+  };
+
+  const renderPreviewTemplateChrome = () => {
+    const tpl = WIDGET_PREVIEW_TEMPLATES[previewTemplateIdx] || WIDGET_PREVIEW_TEMPLATES[0];
+    if (elements.widgetPreviewCard) {
+      elements.widgetPreviewCard.className = `widget-preview-card ${tpl.sizeClass}`;
+    }
+    if (elements.widgetPreviewContent) {
+      elements.widgetPreviewContent.innerHTML = renderTemplateBody(tpl.id);
+    }
+    if (elements.widgetPreviewTplMeta) {
+      elements.widgetPreviewTplMeta.innerHTML =
+        `${tpl.name} <small>${tpl.sizeLabel} · ${previewTemplateIdx + 1} / ${WIDGET_PREVIEW_TEMPLATES.length}</small>`;
+    }
+    if (elements.widgetPreviewDots) {
+      elements.widgetPreviewDots.innerHTML = WIDGET_PREVIEW_TEMPLATES.map(
+        (item, index) =>
+          `<button class="widget-preview-dot${index === previewTemplateIdx ? " is-active" : ""}" type="button" data-tpl-index="${index}" aria-label="预览${item.name}"></button>`,
+      ).join("");
+    }
+  };
+
+  const stepPreviewTemplate = (delta) => {
+    const count = WIDGET_PREVIEW_TEMPLATES.length;
+    previewTemplateIdx = (previewTemplateIdx + delta + count) % count;
+    renderPreviewTemplateChrome();
+    renderPreviewCard();
+  };
 
   const renderPreviewCard = () => {
     if (!elements.widgetPreviewScrim) return;
@@ -1223,6 +1326,7 @@ function bindWidgetAppearanceControls() {
     syncRangeProgress(elements.widgetPreviewOpacity);
     const isDark = document.documentElement.dataset.theme === "dark";
     const pills = elements.widgetBgPreviewDialog?.querySelectorAll(".widget-preview-pill") || [];
+    const cells = elements.widgetBgPreviewDialog?.querySelectorAll(".wg-preview-c") || [];
     if (draftHasImage && draftPreviewUrl) {
       elements.widgetPreviewImg.src = draftPreviewUrl;
       elements.widgetPreviewImg.classList.remove("hidden");
@@ -1239,6 +1343,9 @@ function bindWidgetAppearanceControls() {
           : `rgba(228, 237, 250, ${opacity / 100})`;
         pill.style.borderColor = opacity === 0 ? "transparent" : "";
       }
+      for (const cell of cells) {
+        cell.style.opacity = String(Math.max(0.18, opacity / 100));
+      }
     } else {
       elements.widgetPreviewImg.classList.add("hidden");
       elements.widgetPreviewImg.removeAttribute("src");
@@ -1249,6 +1356,9 @@ function bindWidgetAppearanceControls() {
       for (const pill of pills) {
         pill.style.backgroundColor = "";
         pill.style.borderColor = "";
+      }
+      for (const cell of cells) {
+        cell.style.opacity = "";
       }
     }
   };
@@ -1271,6 +1381,7 @@ function bindWidgetAppearanceControls() {
       elements.widgetPreviewScale.disabled = !draftHasImage;
     }
     elements.widgetPreviewOpacity.value = String(clampInteger(bgOpacity, 0, 100, 95));
+    renderPreviewTemplateChrome();
     renderPreviewCard();
     openDialog(elements.widgetBgPreviewDialog);
   };
@@ -1300,6 +1411,38 @@ function bindWidgetAppearanceControls() {
   };
   elements.widgetPreviewCard?.addEventListener("pointerup", endWidgetDrag);
   elements.widgetPreviewCard?.addEventListener("pointercancel", endWidgetDrag);
+
+  elements.widgetPreviewTplPrev?.addEventListener("click", () => stepPreviewTemplate(-1));
+  elements.widgetPreviewTplNext?.addEventListener("click", () => stepPreviewTemplate(1));
+  elements.widgetPreviewDots?.addEventListener("click", (event) => {
+    const dot = event.target.closest("[data-tpl-index]");
+    if (!dot) return;
+    const nextIdx = Number(dot.dataset.tplIndex);
+    if (!Number.isInteger(nextIdx) || nextIdx < 0 || nextIdx >= WIDGET_PREVIEW_TEMPLATES.length) return;
+    previewTemplateIdx = nextIdx;
+    renderPreviewTemplateChrome();
+    renderPreviewCard();
+  });
+
+  let stageSwipe = null;
+  elements.widgetPreviewStage?.addEventListener("pointerdown", (event) => {
+    if (event.target.closest("button")) return;
+    if (draftHasImage && event.target.closest("#widget-preview-card")) return;
+    stageSwipe = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  const finishStageSwipe = (event) => {
+    if (!stageSwipe || stageSwipe.id !== event.pointerId) return;
+    const dx = event.clientX - stageSwipe.x;
+    const dy = event.clientY - stageSwipe.y;
+    stageSwipe = null;
+    if (Math.abs(dx) >= 32 && Math.abs(dx) > Math.abs(dy)) {
+      stepPreviewTemplate(dx < 0 ? 1 : -1);
+    }
+  };
+  elements.widgetPreviewStage?.addEventListener("pointerup", finishStageSwipe);
+  elements.widgetPreviewStage?.addEventListener("pointercancel", () => {
+    stageSwipe = null;
+  });
 
   elements.resetWidgetBgPreview?.addEventListener("click", () => {
     draftScale = 100;

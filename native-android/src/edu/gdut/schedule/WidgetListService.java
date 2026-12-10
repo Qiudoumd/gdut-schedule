@@ -21,6 +21,15 @@ public class WidgetListService extends RemoteViewsService {
     static final String SECTION_TODAY = "today";
     static final String SECTION_TOMORROW = "tomorrow";
     static final String SECTION_TASKS = "tasks";
+    static final String SECTION_DAILY_TODAY = "daily_today";
+    static final String SECTION_DAILY_TOMORROW = "daily_tomorrow";
+    private static final int[] DAILY_BAR_DRAWABLES = {
+        R.drawable.bg_widget_bar_blue,
+        R.drawable.bg_widget_bar_teal,
+        R.drawable.bg_widget_bar_green,
+        R.drawable.bg_widget_bar_orange,
+        R.drawable.bg_widget_bar_purple,
+    };
 
     static void bindCollection(
         Context context,
@@ -88,6 +97,42 @@ public class WidgetListService extends RemoteViewsService {
             Intent fillIn = new Intent();
             fillIn.putExtra(CourseReminderReceiver.EXTRA_TASK_ID, taskId);
             rv.setOnClickFillInIntent(R.id.widget_item_root, fillIn);
+            return rv;
+        }
+
+        if (SECTION_DAILY_TODAY.equals(section) || SECTION_DAILY_TOMORROW.equals(section)) {
+            RemoteViews rv = new RemoteViews(
+                context.getPackageName(),
+                R.layout.widget_item_daily_4x4
+            );
+            String name = item.optString("name", "").trim();
+            String period = item.optString("period", "").trim();
+            String room = item.optString("room", "").trim();
+            String teacher = item.optString("teacher", "").trim();
+            String startTime = item.optString("startTime", "").trim();
+            String endTime = item.optString("endTime", "").trim();
+            if (startTime.isEmpty()) startTime = fallbackClock(item.optInt("startPeriod", 1), true);
+            if (endTime.isEmpty()) endTime = fallbackClock(item.optInt("endPeriod", item.optInt("startPeriod", 1)), false);
+
+            StringBuilder sub = new StringBuilder();
+            if (!period.isEmpty()) sub.append("第").append(period);
+            if (!room.isEmpty()) {
+                if (sub.length() > 0) sub.append(" | ");
+                sub.append(room);
+            }
+            if (!teacher.isEmpty()) {
+                if (sub.length() > 0) sub.append(" | ");
+                sub.append(teacher);
+            }
+
+            rv.setTextViewText(R.id.widget_daily_item_start, startTime);
+            rv.setTextViewText(R.id.widget_daily_item_end, endTime);
+            rv.setTextViewText(R.id.widget_item_title, name);
+            rv.setTextViewText(R.id.widget_item_sub, sub.toString());
+            int barIdx = Math.abs(name.hashCode()) % DAILY_BAR_DRAWABLES.length;
+            rv.setImageViewResource(R.id.widget_daily_item_bar, DAILY_BAR_DRAWABLES[barIdx]);
+            WidgetStyleHelper.applyRowBackground(context, rv, R.id.widget_item_bg);
+            rv.setOnClickFillInIntent(R.id.widget_item_root, new Intent());
             return rv;
         }
 
@@ -187,7 +232,7 @@ public class WidgetListService extends RemoteViewsService {
             JSONArray source = null;
             if (SECTION_TASKS.equals(section)) {
                 source = data.optJSONArray("tasks");
-            } else if (SECTION_TOMORROW.equals(section)) {
+            } else if (SECTION_TOMORROW.equals(section) || SECTION_DAILY_TOMORROW.equals(section)) {
                 source = data.optJSONArray("tomorrowCourses");
             } else {
                 source = data.optJSONArray("todayCourses");
@@ -254,5 +299,24 @@ public class WidgetListService extends RemoteViewsService {
         public boolean hasStableIds() {
             return true;
         }
+    }
+
+    private static String fallbackClock(int period, boolean start) {
+        String[][] clocks = {
+            { "08:30", "09:15" },
+            { "09:20", "10:05" },
+            { "10:25", "11:10" },
+            { "11:15", "12:00" },
+            { "13:50", "14:35" },
+            { "14:40", "15:25" },
+            { "15:30", "16:15" },
+            { "16:30", "17:15" },
+            { "17:20", "18:05" },
+            { "18:30", "19:15" },
+            { "19:20", "20:05" },
+            { "20:10", "20:55" },
+        };
+        int idx = Math.max(0, Math.min(clocks.length - 1, period - 1));
+        return start ? clocks[idx][0] : clocks[idx][1];
     }
 }

@@ -418,6 +418,8 @@ final class WidgetDataStore {
             TodayTomorrowWidgetProvider.class,
             ThreeModuleCompactWidgetProvider.class,
             ThreeModuleLargeWidgetProvider.class,
+            WeekGrid4x4WidgetProvider.class,
+            DailyOverview4x4WidgetProvider.class,
         };
         for (Class<?> provider : providers) {
             try {
@@ -521,6 +523,19 @@ final class WidgetDataStore {
                 try { ThreeModuleLargeWidgetProvider.updateWidget(app, manager, id); updatedAny = true; } catch (Exception ignored) {}
             }
             ThreeModuleLargeWidgetProvider.notifyDataChanged(app, manager, threeLargeIds);
+        } catch (Exception ignored) {}
+        try {
+            int[] weekGridIds = manager.getAppWidgetIds(new ComponentName(app, WeekGrid4x4WidgetProvider.class));
+            for (int id : weekGridIds) {
+                try { WeekGrid4x4WidgetProvider.updateWidget(app, manager, id); updatedAny = true; } catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {}
+        try {
+            int[] daily4x4Ids = manager.getAppWidgetIds(new ComponentName(app, DailyOverview4x4WidgetProvider.class));
+            for (int id : daily4x4Ids) {
+                try { DailyOverview4x4WidgetProvider.updateWidget(app, manager, id); updatedAny = true; } catch (Exception ignored) {}
+            }
+            DailyOverview4x4WidgetProvider.notifyDataChanged(app, manager, daily4x4Ids);
         } catch (Exception ignored) {}
         if (updatedAny) {
             recordWidgetRendered(app);

@@ -59,6 +59,7 @@ public class CourseReminderReceiver extends BroadcastReceiver {
                 String taskId = intent.getStringExtra(EXTRA_TASK_ID);
                 if (taskId != null && !taskId.isEmpty()) {
                     WidgetDataStore.markTaskCompleted(context, taskId);
+                    CalendarSyncHelper.deleteSyncedTaskEvent(context, taskId);
                     if (WidgetDataStore.clearPinnedTaskIfMatches(context, taskId)) {
                         FocusNotificationDispatcher.cancel(
                             context,

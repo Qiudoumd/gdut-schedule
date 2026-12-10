@@ -6,4 +6,6 @@
     <string name="widget_today_tomorrow_label">今明课表</string>
     <string name="widget_three_compact_label">今明·DDL</string>
     <string name="widget_three_large_label">全景课表</string>
+    <string name="widget_week_grid_4x4_label">周课表网格</string>
+    <string name="widget_daily_overview_4x4_label">每日课表</string>
 </resources>

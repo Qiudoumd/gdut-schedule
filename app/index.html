@@ -307,7 +307,7 @@
               </div>
             </div>
             <p class="settings-copy">
-              为全部 5 款桌面小组件设置相册图片或透明度，修改后立即同步到桌面。
+              为全部 7 款桌面小组件设置相册图片或透明度，修改后立即同步到桌面。
             </p>
             <div class="background-actions">
               <button id="choose-widget-background" class="secondary-button" type="button">选择图片</button>
@@ -475,7 +475,7 @@
               </svg>
             </div>
             <div>
-              <p class="card-kicker">广东工业大学 · v3.0.1</p>
+              <p class="card-kicker">广东工业大学 · v3.0.2</p>
               <h2>我的课表</h2>
               <p id="account-status" class="profile-status">未连接学校教务</p>
             </div>
@@ -556,6 +556,96 @@
             <button id="clear-data" class="danger-button" type="button">清除本地课表、考试与成绩</button>
           </section>
 
+          <section id="calendar-sync-card" class="settings-card compact-card calendar-sync-card">
+            <div class="settings-heading">
+              <div>
+                <p id="calendar-sync-kicker" class="card-kicker">系统日历联动</p>
+                <h3>同步到系统日历</h3>
+              </div>
+              <span id="calendar-sync-pill" class="count-pill">未同步</span>
+            </div>
+            <p id="calendar-sync-copy" class="settings-copy">
+              将剩余课程与考试写入手机自带日历。vivo / 华为 / 荣耀系统日历自带提醒白名单，到点可直接触发原子岛与锁屏日程；重复同步自动更新，不会改动你的私人日程。
+            </p>
+            <div class="calendar-sync-options" role="group" aria-label="同步内容">
+              <button
+                id="calendar-sync-courses"
+                class="calendar-sync-chip is-selected"
+                type="button"
+                aria-pressed="true"
+              >
+                <span>剩余课程</span>
+                <span class="calendar-sync-check" aria-hidden="true">✓</span>
+              </button>
+              <button
+                id="calendar-sync-exams"
+                class="calendar-sync-chip is-selected"
+                type="button"
+                aria-pressed="true"
+              >
+                <span>考试安排</span>
+                <span class="calendar-sync-check" aria-hidden="true">✓</span>
+              </button>
+              <button
+                id="calendar-sync-tasks"
+                class="calendar-sync-chip is-selected"
+                type="button"
+                aria-pressed="true"
+              >
+                <span>待办 DDL</span>
+                <span class="calendar-sync-check" aria-hidden="true">✓</span>
+              </button>
+            </div>
+            <div class="calendar-sync-meta">
+              <div class="calendar-sync-meta-row">
+                <span>提醒提前量</span>
+                <strong id="calendar-sync-lead">课前 30 分钟 · 考前 30 分钟</strong>
+              </div>
+              <div class="calendar-sync-meta-row">
+                <span>目标日历</span>
+                <div class="calendar-sync-target-wrap">
+                  <strong id="calendar-sync-target">自动选择系统本地日历</strong>
+                  <button id="calendar-sync-switch" class="text-button calendar-sync-switch hidden" type="button">
+                    切换
+                  </button>
+                </div>
+              </div>
+              <div class="calendar-sync-meta-row">
+                <span>同步状态</span>
+                <strong id="calendar-sync-status">尚未同步到系统日历</strong>
+              </div>
+            </div>
+            <div id="calendar-dedup-row" class="calendar-dedup-row hidden">
+              <div class="calendar-dedup-copy">
+                <strong>避免重复弹窗</strong>
+                <span>已同步系统日历时，跳过 App 课前/考前/DDL 重复横幅（仍保留每日 18:00 明日课总结）。</span>
+              </div>
+              <button
+                id="calendar-dedup-toggle"
+                class="wizard-switch is-on"
+                type="button"
+                role="switch"
+                aria-checked="true"
+                aria-label="避免重复弹窗"
+              ></button>
+            </div>
+            <button id="calendar-sync-btn" class="primary-button" type="button">
+              一键同步到系统日历
+            </button>
+            <div class="calendar-sync-secondary-actions">
+              <button id="calendar-export-ics-btn" class="quiet-button" type="button">
+                导出带提醒 .ics
+              </button>
+              <button id="calendar-mode-wizard-btn" class="quiet-button" type="button">
+                智能推荐方式
+              </button>
+              <button id="calendar-clear-btn" class="danger-button hidden" type="button">
+                清除已同步日程
+              </button>
+            </div>
+            <p id="calendar-sync-error" class="inline-error" aria-live="polite"></p>
+          </section>
+
           <section class="settings-card focus-card">
             <div class="settings-heading">
               <div>
@@ -581,6 +671,14 @@
               <span id="focus-island-progress" class="perm-group-progress">检测中…</span>
             </div>
             <div id="focus-island-checklist" class="perm-checklist"></div>
+
+            <div id="focus-calendar-bridge" class="calendar-bridge-banner hidden">
+              <div class="calendar-bridge-copy">
+                <strong id="focus-calendar-bridge-title">系统日历曲线上岛推荐</strong>
+                <span id="focus-calendar-bridge-sub">当前机型限制第三方直接上岛，开启上方「同步到系统日历」即可借系统日历触发原子岛与锁屏提醒。</span>
+              </div>
+              <button id="focus-calendar-bridge-btn" class="perm-action-btn" type="button">去同步</button>
+            </div>
 
             <div class="focus-test-panel">
               <div class="focus-test-head">
@@ -1180,21 +1278,21 @@
             </svg>
           </button>
         </div>
-        <div class="widget-preview-stage">
-          <div id="widget-preview-card" class="widget-preview-card">
+        <div id="widget-preview-stage" class="widget-preview-stage">
+          <div id="widget-preview-card" class="widget-preview-card size-2x4">
             <img id="widget-preview-img" class="widget-preview-img hidden" alt="小组件背景预览" />
             <div id="widget-preview-scrim" class="widget-preview-scrim"></div>
-            <div class="widget-preview-content">
+            <div id="widget-preview-content" class="widget-preview-content">
               <div class="widget-preview-top">
-                <strong>第 14 周 · 周六</strong>
+                <strong>第 15 周 · 周四</strong>
                 <span>今 2 · 明 1 · 待 2</span>
               </div>
               <div class="widget-preview-cols">
                 <div class="widget-preview-col">
                   <span class="widget-preview-col-label">今日课程</span>
                   <div class="widget-preview-pill">
-                    <b>计算机网络</b>
-                    <small>1-2节 · 教4-201</small>
+                    <b>数字图像处理</b>
+                    <small>1-2节 · 教2-527</small>
                   </div>
                 </div>
                 <div class="widget-preview-col">
@@ -1207,6 +1305,12 @@
               </div>
             </div>
           </div>
+          <div id="widget-preview-dots" class="widget-preview-dots" aria-label="小组件模板页码"></div>
+          <div id="widget-preview-tpl-bar" class="widget-preview-tpl-bar">
+            <button id="widget-preview-prev-tpl" class="widget-preview-tpl-btn" type="button" aria-label="上一款小组件">‹</button>
+            <span id="widget-preview-tpl-meta" class="widget-preview-tpl-meta">今明·DDL <small>2×4 · 1 / 7</small></span>
+            <button id="widget-preview-next-tpl" class="widget-preview-tpl-btn" type="button" aria-label="下一款小组件">›</button>
+          </div>
         </div>
         <div class="range-setting">
           <div class="range-setting-head">
@@ -1216,7 +1320,7 @@
           <div class="range-slider-shell">
             <input id="widget-preview-scale" type="range" min="100" max="250" step="5" value="100" aria-label="预览画面缩放" />
           </div>
-          <span class="range-setting-help">可直接拖动上方预览图调整构图位置</span>
+          <span class="range-setting-help">拖动预览卡片调整构图 · 滑动下方切换条或点箭头切换 7 款模板</span>
         </div>
         <div class="range-setting">
           <div class="range-setting-head">
@@ -1295,6 +1399,94 @@
         <div class="dialog-action-row permission-guide-actions">
           <button id="permission-guide-later" class="quiet-button" type="button">稍后再说</button>
           <button id="permission-guide-done" class="primary-button" type="button">我已了解，开始使用</button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="island-wizard-dialog"
+      class="dialog-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="island-wizard-title"
+    >
+      <div class="dialog island-wizard-dialog">
+        <div class="dialog-head">
+          <div>
+            <p id="island-wizard-detect" class="wizard-detect-chip">
+              <span class="wizard-detect-dot" aria-hidden="true"></span>
+              <span id="island-wizard-detect-text">正在识别本机机型…</span>
+            </p>
+            <h2 id="island-wizard-title" tabindex="-1">选择最适合本机的上岛方式</h2>
+          </div>
+          <button id="close-island-wizard" class="dialog-close" type="button" aria-label="关闭">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 6 18 18M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+        <p id="island-wizard-subtitle" class="permission-guide-subtitle">
+          已根据你的机型与系统版本自动推荐最佳方案，之后随时可在「我的」页切换。
+        </p>
+
+        <div class="wizard-options" role="radiogroup" aria-label="上岛推送方式">
+          <button
+            id="wizard-opt-native"
+            class="wizard-option-card"
+            type="button"
+            role="radio"
+            aria-checked="false"
+            data-wizard-mode="native"
+          >
+            <div class="wizard-option-top">
+              <div class="wizard-option-title-wrap">
+                <strong id="wizard-native-title">App 原生灵动岛推送</strong>
+                <span id="wizard-native-tag" class="wizard-option-tag">可选方案</span>
+              </div>
+              <span class="wizard-option-radio" aria-hidden="true"></span>
+            </div>
+            <p id="wizard-native-desc" class="wizard-option-desc"></p>
+            <div id="wizard-native-bullets" class="wizard-option-bullets"></div>
+          </button>
+
+          <button
+            id="wizard-opt-calendar"
+            class="wizard-option-card"
+            type="button"
+            role="radio"
+            aria-checked="false"
+            data-wizard-mode="calendar"
+          >
+            <div class="wizard-option-top">
+              <div class="wizard-option-title-wrap">
+                <strong id="wizard-calendar-title">同步到系统日历上岛</strong>
+                <span id="wizard-calendar-tag" class="wizard-option-tag">本机推荐</span>
+              </div>
+              <span class="wizard-option-radio" aria-hidden="true"></span>
+            </div>
+            <p id="wizard-calendar-desc" class="wizard-option-desc"></p>
+            <div id="wizard-calendar-bullets" class="wizard-option-bullets"></div>
+          </button>
+        </div>
+
+        <div id="wizard-dedup-row" class="calendar-dedup-row hidden">
+          <div class="calendar-dedup-copy">
+            <strong>避免重复弹窗（推荐开启）</strong>
+            <span>选择系统日历提醒后，自动静音 App 自己的课前/考前重复横幅，只保留系统日历上岛。</span>
+          </div>
+          <button
+            id="wizard-dedup-toggle"
+            class="wizard-switch is-on"
+            type="button"
+            role="switch"
+            aria-checked="true"
+            aria-label="避免重复弹窗"
+          ></button>
+        </div>
+
+        <div class="dialog-action-row permission-guide-actions">
+          <button id="island-wizard-later" class="quiet-button" type="button">稍后设置</button>
+          <button id="island-wizard-apply" class="primary-button" type="button">按推荐立即配置</button>
         </div>
       </div>
     </div>

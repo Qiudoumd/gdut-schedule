@@ -116,9 +116,9 @@ test("exam schedule uses the native POST bridge and a truthful empty state", asy
 
   assert.match(bundler, /readFile\(join\(appDir, "src", "exams\.js"\), "utf8"\)/);
   assert.match(bundler, /examsBundle/);
-  assert.match(manifest, /android:versionCode="48"/);
-  assert.match(manifest, /android:versionName="3\.0\.1"/);
-  assert.match(pkg, /"version": "3\.0\.1"/);
+  assert.match(manifest, /android:versionCode="51"/);
+  assert.match(manifest, /android:versionName="3\.0\.2"/);
+  assert.match(pkg, /"version": "3\.0\.2"/);
 });
 
 test("exam cards stay compact until details open and sync onto the timetable", async () => {
@@ -388,8 +388,8 @@ test("focus notification keeps the confirmed island payload and one left icon", 
   // v1.7 carried POST_PROMOTED_NOTIFICATIONS; without it Android 16 rejects
   // the promoted-ongoing flag and HyperOS never routes the notification to the
   // island. Dropping this permission is exactly what removed the island.
-  assert.match(manifest, /android:versionCode="48"/);
-  assert.match(manifest, /android:versionName="3\.0\.1"/);
+  assert.match(manifest, /android:versionCode="51"/);
+  assert.match(manifest, /android:versionName="3\.0\.2"/);
   assert.match(manifest, /android\.permission\.POST_PROMOTED_NOTIFICATIONS/);
 
   // The exact MIUI focus template that rendered on the device.
@@ -957,9 +957,9 @@ test("v2.17 uses a dedicated background adjuster for gestures and draft persiste
     scheduler,
     /long notifyAt = event\.optLong\("notifyAt", startAt - LEAD_MS\);[\s\S]*?long expireAt = event\.optLong\("expireAt", endAt\);[\s\S]*?setExact\(\s*alarms,\s*expireAt,\s*cancelIntent\(context, event, eventBase \+ 2\)\s*\)/,
   );
-  assert.match(manifest, /android:versionCode="48"/);
-  assert.match(manifest, /android:versionName="3\.0\.1"/);
-  assert.match(pkg, /"version": "3\.0\.1"/);
+  assert.match(manifest, /android:versionCode="51"/);
+  assert.match(manifest, /android:versionName="3\.0\.2"/);
+  assert.match(pkg, /"version": "3\.0\.2"/);
 });
 
 test("startup defers hidden views and expensive scheduler work", async () => {
@@ -1310,7 +1310,7 @@ test("permission guide exposes 4 required background checks, OEM intents, Scheme
   assert.match(main, /protected void onNewIntent\(Intent intent\)/);
   assert.match(widgetStore, /!tasksTruncated \|\| remaining\.length\(\) == 0/);
   assert.match(examsView, /state\.officialExams\.length > 0/);
-  assert.match(lockfile, /"version": "3\.0\.1"/);
+  assert.match(lockfile, /"version": "3\.0\.2"/);
 
   // Guard against requestId format drift between JS refreshFocusStatus and MainActivity regex.
   const requestIdRegexMatch = main.match(
@@ -1349,4 +1349,66 @@ test("permission guide exposes 4 required background checks, OEM intents, Scheme
   // Page-rise cleanup must settle with md-nav-settled so cards do not replay entrance animation.
   assert.match(motionCss, /\.md-nav-settled/);
   assert.match(motionJs, /panel\.classList\.add\("md-nav-settled"\)/);
+
+  // Grades pagination avoids Oracle tie drift, and vivo Android 16 (OriginOS 6) uses Live Updates.
+  assert.match(main, /\{\s*"cjdm",\s*"500"\s*\}/);
+  assert.match(main, /\{\s*"xf",\s*"50"\s*\}/);
+  assert.match(main, /parsed\.optJSONArray\("rows"\) == null/);
+  assert.match(dispatcher, /TEMPLATE_ORIGINOS_LIVE = "originos-live-update"/);
+  assert.match(
+    dispatcher,
+    /if \(isVivo\(\)\) \{\s*if \(Build\.VERSION\.SDK_INT >= 36 && Boolean\.TRUE\.equals\(canPostPromoted\(context\)\)\)/,
+  );
+  assert.match(scheduler, /vivo && Build\.VERSION\.SDK_INT < 36/);
+  assert.match(app, /OriginOS 6 原生 Live Update/);
+
+  // System calendar sync keeps personal events safe and upgrades ICS with VALARM.
+  const calendarHelper = await read("native-android/src/edu/gdut/schedule/CalendarSyncHelper.java");
+  assert.match(manifest, /android\.permission\.READ_CALENDAR/);
+  assert.match(manifest, /android\.permission\.WRITE_CALENDAR/);
+  assert.match(calendarHelper, /CalendarContract\.Events\.CONTENT_URI/);
+  assert.match(calendarHelper, /CalendarContract\.Reminders\.CONTENT_URI/);
+  assert.match(calendarHelper, /deleteTrackedEvents/);
+  assert.match(calendarHelper, /synchronized \(SYNC_LOCK\)/);
+  assert.match(calendarHelper, /OWNED_EVENT_SELECTION/);
+  assert.match(calendarHelper, /ensureSyncSignature/);
+  assert.match(calendarHelper, /buildEventFingerprint/);
+  assert.match(calendarHelper, /eventExistsInCalendar/);
+  assert.match(calendarHelper, /deleteSyncedTaskEvent/);
+  assert.match(calendarHelper, /extractReminderMinutes/);
+  assert.match(main, /CalendarSyncHelper\.clearSyncedEvents\(appContext\)/);
+  assert.match(receiver, /CalendarSyncHelper\.deleteSyncedTaskEvent/);
+  assert.match(main, /public void syncToSystemCalendar\(String payloadJson, String requestId\)/);
+  assert.match(main, /public void syncToSystemCalendarAuto\(String payloadJson\)/);
+  assert.match(main, /public void clearSystemCalendar\(String requestId\)/);
+  assert.match(main, /public void requestCalendarSyncStatus\(String requestId\)/);
+  assert.match(html, /id="calendar-sync-card"/);
+  assert.match(html, /id="calendar-sync-tasks"/);
+  assert.match(html, /id="focus-calendar-bridge"/);
+  assert.match(html, /id="island-wizard-dialog"/);
+  assert.match(html, /id="calendar-dedup-toggle"/);
+  assert.match(app, /buildCalendarSyncEvents\(/);
+  assert.match(app, /function scheduleAutoCalendarSync/);
+  assert.match(app, /window\.addEventListener\("gdut-calendar-sync"/);
+  assert.match(app, /function resolveIslandRecommendation/);
+  assert.match(app, /function maybePromptIslandWizard/);
+  assert.match(app, /function isCalendarPrimaryDedupActive/);
+  assert.match(app, /DELIVERY_WIZARD_VERSION = 1/);
+  assert.match(dispatcher, /isSamsung\(\)/);
+
+  // Two new 4x4 home-screen widgets (Weekly Grid + Daily Overview) share full offline refresh & custom background.
+  const [weekGridWidget, daily4x4Widget] = await Promise.all([
+    read("native-android/src/edu/gdut/schedule/WeekGrid4x4WidgetProvider.java"),
+    read("native-android/src/edu/gdut/schedule/DailyOverview4x4WidgetProvider.java"),
+  ]);
+  assert.match(manifest, /WeekGrid4x4WidgetProvider/);
+  assert.match(manifest, /DailyOverview4x4WidgetProvider/);
+  assert.match(widgetStore, /WeekGrid4x4WidgetProvider\.class/);
+  assert.match(widgetStore, /DailyOverview4x4WidgetProvider\.class/);
+  assert.match(weekGridWidget, /WidgetStyleHelper\.applyWidgetBackground/);
+  assert.match(weekGridWidget, /scheduleNextMidnightWidgetRefresh/);
+  assert.match(daily4x4Widget, /WidgetStyleHelper\.applyWidgetBackground/);
+  assert.match(daily4x4Widget, /scheduleNextMidnightWidgetRefresh/);
+  assert.match(widgetList, /SECTION_DAILY_TODAY/);
+  assert.match(widgetList, /widget_item_daily_4x4/);
 });

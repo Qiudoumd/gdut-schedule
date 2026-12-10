@@ -220,7 +220,7 @@ public final class FocusScheduler {
                         && focusAccess.allowed
                         && notifications
                         && channelEnabled;
-            } else if (vivo) {
+            } else if (vivo && Build.VERSION.SDK_INT < 36) {
                 ready = notifications && channelEnabled;
             } else if (Build.VERSION.SDK_INT >= 36) {
                 ready =
@@ -670,7 +670,7 @@ public final class FocusScheduler {
             if (!focusAccess.allowed) return "focus-permission-disabled";
             return "ready";
         }
-        if ("originos".equals(vendorMode)) return "ready";
+        if ("originos".equals(vendorMode) && Build.VERSION.SDK_INT < 36) return "ready";
         if (Build.VERSION.SDK_INT >= 36) {
             if (promotedAllowed == null) return "promoted-query-failed";
             if (!promotedAllowed) return "promoted-permission-disabled";
@@ -686,7 +686,9 @@ public final class FocusScheduler {
         if ("ready".equals(conclusion)) {
             if ("xiaomi".equals(vendorMode)) return "小米超级岛条件已就绪";
             if ("originos".equals(vendorMode)) {
-                return "OriginOS 通知已就绪（原子通知由系统决定）";
+                return Build.VERSION.SDK_INT >= 36
+                    ? "OriginOS 6 实时通知已就绪（由原子岛 SystemUI 决定是否显示）"
+                    : "OriginOS 通知已就绪（原子通知由系统决定）";
             }
             return "原生 Live Updates 已就绪（由 SystemUI 决定是否显示）";
         }
@@ -741,6 +743,9 @@ public final class FocusScheduler {
             return "当前系统低于 Android 16，也没有已适配的厂商通道。提醒会以普通高优先级通知发送。";
         }
         if ("originos".equals(vendorMode)) {
+            if (Build.VERSION.SDK_INT >= 36) {
+                return "OriginOS 6 使用 Android 16 公共实时通知接口并请求 promoted ongoing；是否显示原子岛胶囊由 OriginOS SystemUI 最终决定。";
+            }
             return "已按 vivo 官方文档中的 notification.superx.* 字段发送普通通知，无需 root、Shizuku、Xposed 或额外插件；原子通知场景和 OriginOS SystemUI 仍决定是否上岛，不能保证一定显示。正式稳定上岛还需要符合 vivo 的场景/合作要求。";
         }
         if ("coloros".equals(vendorMode)) {

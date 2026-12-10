@@ -71,6 +71,7 @@ public class MainActivity extends Activity {
     private static final int BACKGROUND_REQUEST = 3103;
     private static final int EXPORT_ICS_REQUEST = 3104;
     private static final int WIDGET_BG_REQUEST = 3105;
+    private static final int CALENDAR_PERMISSION_REQUEST = 3106;
     private static final long MAX_BACKGROUND_BYTES = 80L * 1024L * 1024L;
     private static final long MAX_BACKGROUND_VIDEO_MS = 10_000L;
     private static final int MAX_RESPONSE_CHARS = 10_000_000;
@@ -88,6 +89,9 @@ public class MainActivity extends Activity {
     private String pendingBackgroundRequestId;
     private String pendingWidgetBgRequestId;
     private String pendingIcsFilePath;
+    private String pendingCalendarAction;
+    private String pendingCalendarPayload;
+    private String pendingCalendarRequestId;
     private String deferredEventName;
     private JSONObject deferredEventDetail;
     private boolean customBackgroundActive;
@@ -685,6 +689,7 @@ public class MainActivity extends Activity {
                                 appContext,
                                 CourseReminderReceiver.PINNED_TASK_NOTIFICATION_ID
                             );
+                            CalendarSyncHelper.clearSyncedEvents(appContext);
                         }
                     );
                 }
@@ -706,7 +711,10 @@ public class MainActivity extends Activity {
                 () -> {
                     if (destroyed || !isTrustedPage()) return;
                     try {
-                        File tempIcs = new File(getCacheDir(), "pending-export.ics");
+                        File tempIcs = new File(
+                            getCacheDir(),
+                            "pending-export-" + System.currentTimeMillis() + ".ics"
+                        );
                         try (FileOutputStream fos = new FileOutputStream(tempIcs)) {
                             fos.write(content.getBytes(StandardCharsets.UTF_8));
                             fos.flush();
@@ -737,6 +745,101 @@ public class MainActivity extends Activity {
                     submitSchedulerTask(
                         () -> FocusScheduler.replaceEvents(appContext, eventsJson)
                     );
+                }
+            );
+        }
+
+        @JavascriptInterface
+        public void requestCalendarSyncStatus(String requestId) {
+            if (requestId == null || !requestId.matches("cal-\\d{12,18}(?:-\\d{1,6})?")) return;
+            WebView view = webView;
+            if (view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    dispatchCalendarSyncStatus(requestId);
+                }
+            );
+        }
+
+        @JavascriptInterface
+        public void syncToSystemCalendar(String payloadJson, String requestId) {
+            if (requestId == null || !requestId.matches("cal-\\d{12,18}(?:-\\d{1,6})?")) return;
+            if (payloadJson == null || payloadJson.length() > 1_000_000) return;
+            WebView view = webView;
+            if (view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    if (!CalendarSyncHelper.hasPermissions(MainActivity.this)) {
+                        pendingCalendarAction = "sync";
+                        pendingCalendarPayload = payloadJson;
+                        pendingCalendarRequestId = requestId;
+                        requestPermissions(
+                            new String[] {
+                                android.Manifest.permission.READ_CALENDAR,
+                                android.Manifest.permission.WRITE_CALENDAR,
+                            },
+                            CALENDAR_PERMISSION_REQUEST
+                        );
+                        return;
+                    }
+                    runCalendarSyncTask(payloadJson, requestId);
+                }
+            );
+        }
+
+        @JavascriptInterface
+        public void syncToSystemCalendarAuto(String payloadJson) {
+            if (payloadJson == null || payloadJson.length() > 1_000_000) return;
+            WebView view = webView;
+            if (view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    Context appContext = getApplicationContext();
+                    if (!CalendarSyncHelper.isAutoSyncEnabled(appContext)
+                        || !CalendarSyncHelper.hasPermissions(appContext)) {
+                        return;
+                    }
+                    submitSchedulerTask(
+                        () -> {
+                            JSONObject detail = CalendarSyncHelper.syncEvents(
+                                appContext,
+                                payloadJson,
+                                true
+                            );
+                            if (detail != null && !detail.optBoolean("skipped", false)) {
+                                postCalendarSyncEvent(detail);
+                            }
+                        }
+                    );
+                }
+            );
+        }
+
+        @JavascriptInterface
+        public void clearSystemCalendar(String requestId) {
+            if (requestId == null || !requestId.matches("cal-\\d{12,18}(?:-\\d{1,6})?")) return;
+            WebView view = webView;
+            if (view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    if (!CalendarSyncHelper.hasPermissions(MainActivity.this)) {
+                        pendingCalendarAction = "clear";
+                        pendingCalendarPayload = null;
+                        pendingCalendarRequestId = requestId;
+                        requestPermissions(
+                            new String[] {
+                                android.Manifest.permission.READ_CALENDAR,
+                                android.Manifest.permission.WRITE_CALENDAR,
+                            },
+                            CALENDAR_PERMISSION_REQUEST
+                        );
+                        return;
+                    }
+                    runCalendarClearTask(requestId);
                 }
             );
         }
@@ -1156,13 +1259,59 @@ public class MainActivity extends Activity {
                             try {
                                 JSONArray rows = new JSONArray();
                                 int total = -1;
+                                String[][] queryCandidates = {
+                                    { "cjdm", "500" },
+                                    { "xnxqdm", "500" },
+                                    { "xf", "500" },
+                                    { "xf", "50" },
+                                };
+                                String activeSort = queryCandidates[0][0];
+                                int activePageSize = 500;
                                 for (int page = 1; page <= 200; page++) {
-                                    String response = requestPost(
-                                        GRADE_API,
-                                        "xnxqdm=&jhlxdm=&page=" + page +
-                                            "&rows=50&sort=xf&order=desc"
-                                    );
-                                    JSONObject pageData = parseJsonObjectResponse(response);
+                                    JSONObject pageData = null;
+                                    if (page == 1) {
+                                        Exception lastError = null;
+                                        for (String[] candidate : queryCandidates) {
+                                            String sortKey = candidate[0];
+                                            int reqSize = Integer.parseInt(candidate[1]);
+                                            try {
+                                                String response = requestPost(
+                                                    GRADE_API,
+                                                    "xnxqdm=&jhlxdm=&page=" + page
+                                                        + "&rows=" + reqSize
+                                                        + "&sort=" + sortKey
+                                                        + "&order=desc"
+                                                );
+                                                JSONObject parsed = parseJsonObjectResponse(response);
+                                                if (parsed.optJSONArray("rows") == null) {
+                                                    lastError = new IllegalStateException("成绩接口未返回 rows 列表");
+                                                    continue;
+                                                }
+                                                pageData = parsed;
+                                                activeSort = sortKey;
+                                                activePageSize = reqSize;
+                                                break;
+                                            } catch (Exception candidateError) {
+                                                lastError = candidateError;
+                                                String msg = candidateError.getMessage();
+                                                if (msg != null && (msg.contains("登录") || msg.contains("过期") || msg.contains("认证"))) {
+                                                    throw candidateError;
+                                                }
+                                            }
+                                        }
+                                        if (pageData == null) {
+                                            throw lastError != null ? lastError : new IllegalStateException("成绩请求失败");
+                                        }
+                                    } else {
+                                        String response = requestPost(
+                                            GRADE_API,
+                                            "xnxqdm=&jhlxdm=&page=" + page
+                                                + "&rows=" + activePageSize
+                                                + "&sort=" + activeSort
+                                                + "&order=desc"
+                                        );
+                                        pageData = parseJsonObjectResponse(response);
+                                    }
                                     int reportedTotal = pageData.optInt("total", -1);
                                     if (reportedTotal >= 0) total = reportedTotal;
                                     JSONArray pageRows = pageData.optJSONArray("rows");
@@ -1172,7 +1321,7 @@ public class MainActivity extends Activity {
                                     }
                                     if (pageCount == 0) break;
                                     if (total >= 0 && rows.length() >= total) break;
-                                    if (total < 0 && pageCount < 50) break;
+                                    if (total < 0 && pageCount < Math.min(activePageSize, 50)) break;
                                 }
                                 JSONObject result = new JSONObject();
                                 result.put("rows", rows);
@@ -2062,7 +2211,93 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == 3102) {
             notifyFocusStatusChanged();
+            return;
         }
+        if (requestCode == CALENDAR_PERMISSION_REQUEST) {
+            String action = pendingCalendarAction;
+            String payload = pendingCalendarPayload;
+            String requestId = pendingCalendarRequestId;
+            pendingCalendarAction = null;
+            pendingCalendarPayload = null;
+            pendingCalendarRequestId = null;
+
+            if (CalendarSyncHelper.hasPermissions(this)) {
+                if ("sync".equals(action) && payload != null && requestId != null) {
+                    runCalendarSyncTask(payload, requestId);
+                } else if ("clear".equals(action) && requestId != null) {
+                    runCalendarClearTask(requestId);
+                } else if (requestId != null) {
+                    dispatchCalendarSyncStatus(requestId);
+                }
+            } else if (requestId != null) {
+                JSONObject denied = CalendarSyncHelper.getStatus(this);
+                try {
+                    denied.put("ok", false);
+                    denied.put("action", action == null ? "sync" : action);
+                    denied.put("requestId", requestId);
+                    denied.put("permissionDenied", true);
+                    denied.put(
+                        "error",
+                        "未授予系统日历权限；可前往系统权限放行，或改用「导出带提醒 .ics」手动导入。"
+                    );
+                } catch (Exception ignored) {}
+                postCalendarSyncEvent(denied);
+            }
+        }
+    }
+
+    private void dispatchCalendarSyncStatus(String requestId) {
+        Context appContext = getApplicationContext();
+        submitSchedulerTask(
+            () -> {
+                JSONObject detail = CalendarSyncHelper.getStatus(appContext);
+                try {
+                    detail.put("requestId", requestId);
+                } catch (Exception ignored) {}
+                postCalendarSyncEvent(detail);
+            }
+        );
+    }
+
+    private void runCalendarSyncTask(String payloadJson, String requestId) {
+        Context appContext = getApplicationContext();
+        submitSchedulerTask(
+            () -> {
+                JSONObject detail = CalendarSyncHelper.syncEvents(appContext, payloadJson, false);
+                try {
+                    detail.put("requestId", requestId);
+                } catch (Exception ignored) {}
+                postCalendarSyncEvent(detail);
+            }
+        );
+    }
+
+    private void runCalendarClearTask(String requestId) {
+        Context appContext = getApplicationContext();
+        submitSchedulerTask(
+            () -> {
+                JSONObject detail = CalendarSyncHelper.clearSyncedEvents(appContext);
+                try {
+                    detail.put("requestId", requestId);
+                } catch (Exception ignored) {}
+                postCalendarSyncEvent(detail);
+            }
+        );
+    }
+
+    private void postCalendarSyncEvent(JSONObject detail) {
+        WebView view = webView;
+        if (destroyed || view == null || detail == null) return;
+        view.post(
+            () -> {
+                if (destroyed || webView == null || !isTrustedPage()) return;
+                String script =
+                    "window.dispatchEvent(new CustomEvent('gdut-calendar-sync',{detail:JSON.parse("
+                        + JSONObject.quote(detail.toString())
+                        + ")}));";
+                webView.evaluateJavascript(script, null);
+            }
+        );
     }
 
     @Override

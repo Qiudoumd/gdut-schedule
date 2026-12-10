@@ -22,6 +22,7 @@ import java.util.Locale;
 final class FocusNotificationDispatcher {
     static final String TEMPLATE_XIAOMI = "param_v2";
     static final String TEMPLATE_ORIGINOS = "originos-superx";
+    static final String TEMPLATE_ORIGINOS_LIVE = "originos-live-update";
     static final String TEMPLATE_COLOROS = "coloros-live-update";
     static final String TEMPLATE_NATIVE = "native-live-updates";
     static final String TEMPLATE_STANDARD = "standard-notification";
@@ -39,6 +40,9 @@ final class FocusNotificationDispatcher {
             return CourseFocusNotification.showCourse(context, event, notificationId);
         }
         if (isVivo()) {
+            if (Build.VERSION.SDK_INT >= 36 && Boolean.TRUE.equals(canPostPromoted(context))) {
+                return NativeLiveUpdateNotification.showCourse(context, event, notificationId);
+            }
             return OriginOsNotification.showCourse(context, event, notificationId);
         }
         return NativeLiveUpdateNotification.showCourse(context, event, notificationId);
@@ -49,6 +53,13 @@ final class FocusNotificationDispatcher {
             return CourseFocusNotification.showTimedNotice(context, event, notificationId);
         }
         if (isVivo()) {
+            if (Build.VERSION.SDK_INT >= 36 && Boolean.TRUE.equals(canPostPromoted(context))) {
+                return NativeLiveUpdateNotification.showTimedNotice(
+                    context,
+                    event,
+                    notificationId
+                );
+            }
             return OriginOsNotification.showTimedNotice(context, event, notificationId);
         }
         return NativeLiveUpdateNotification.showTimedNotice(
@@ -121,7 +132,7 @@ final class FocusNotificationDispatcher {
     }
 
     static void cancel(Context context, int notificationId) {
-        if (isVivo()) {
+        if (isVivo() && !(Build.VERSION.SDK_INT >= 36 && Boolean.TRUE.equals(canPostPromoted(context)))) {
             OriginOsNotification.cancel(context, notificationId);
             return;
         }
@@ -139,7 +150,9 @@ final class FocusNotificationDispatcher {
 
     static String focusTemplate() {
         if (isXiaomi()) return TEMPLATE_XIAOMI;
-        if (isVivo()) return TEMPLATE_ORIGINOS;
+        if (isVivo()) {
+            return Build.VERSION.SDK_INT >= 36 ? TEMPLATE_ORIGINOS_LIVE : TEMPLATE_ORIGINOS;
+        }
         if (Build.VERSION.SDK_INT < 36) return TEMPLATE_STANDARD;
         return isOppoFamily() ? TEMPLATE_COLOROS : TEMPLATE_NATIVE;
     }
@@ -181,12 +194,17 @@ final class FocusNotificationDispatcher {
         return device.contains("huawei") || device.contains("harmony");
     }
 
+    static boolean isSamsung() {
+        return identity().contains("samsung");
+    }
+
     static String brandFamily() {
         if (isXiaomi()) return MODE_XIAOMI;
         if (isOppoFamily()) return MODE_COLOROS;
         if (isVivo()) return MODE_ORIGINOS;
         if (isHonor()) return "honor";
         if (isHuawei()) return "huawei";
+        if (isSamsung()) return "samsung";
         return MODE_STANDARD;
     }
 

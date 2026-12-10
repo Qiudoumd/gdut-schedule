@@ -1,5 +1,6 @@
 const GRADE_FIELDS = {
   course: ["kcmc", "course"],
+  courseCode: ["kcbh", "kcdm", "courseCode"],
   score: ["zcj", "score"],
   gpa: ["cjjd", "gpaText", "gpa"],
   credit: ["xf", "creditText", "credit"],
@@ -102,6 +103,7 @@ function normalizeGrade(record) {
 
   return {
     course,
+    courseCode: gradeField(record, GRADE_FIELDS.courseCode),
     score: gradeField(record, GRADE_FIELDS.score),
     gpaText,
     gpa: gradeNumber(gpaText),
@@ -130,6 +132,7 @@ function gradeDedupeKey(grade) {
       "code",
       grade.scoreCode,
       grade.termCode || grade.termName,
+      grade.courseCode,
       grade.course,
       grade.assessmentType,
       grade.studyMode,
@@ -138,6 +141,7 @@ function gradeDedupeKey(grade) {
   }
   return [
     grade.termCode || grade.termName,
+    grade.courseCode,
     grade.course,
     grade.score,
     grade.gpaText,

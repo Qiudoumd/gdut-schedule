@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildCalendarSyncEvents,
   buildCourseEvents,
   buildDailyCourseReminderEvents,
   buildVisibleCourseOccurrences,
@@ -559,4 +560,151 @@ test("daily course reminders skip Saturday duplicates and empty course lists", (
   );
   assert.ok(events.every((e) => new Date(e.notifyAt).getDay() !== 6));
 });
+
+test("buildCalendarSyncEvents filters out ended entries and includes upcoming courses and exams", () => {
+  const courses = normalizeCourses([
+    course({ dgksdm: "past", zc: "1", xq: "1", jcdm2: "01,02", kcmc: "已结束课程" }),
+    course({ dgksdm: "future", zc: "15", xq: "3", jcdm2: "03,04", kcmc: "未来课程", jxcdmc: "教2-527" }),
+  ]);
+  const exams = [
+    {
+      id: "ex-past",
+      course: "已考完科目",
+      date: "2026-09-10",
+      time: "09:00-11:00",
+      location: "教1-101",
+    },
+    {
+      id: "ex-future",
+      course: "概率论",
+      date: "2026-12-20",
+      time: "14:30-16:30",
+      location: "教3-201",
+    },
+  ];
+  const events = buildCalendarSyncEvents(courses, exams, {
+    firstWeekMonday: new Date(2026, 7, 31),
+    includeCourses: true,
+    includeExams: true,
+    courseLeadMinutes: 25,
+    examLeadMinutes: 45,
+    now: new Date(2026, 11, 1, 8, 0),
+  });
+  assert.equal(events.length, 2);
+  assert.equal(events[0].kind, "course");
+  assert.equal(events[0].title, "未来课程");
+  assert.equal(events[0].location, "教2-527");
+  assert.equal(events[0].reminderMinutes, 25);
+  assert.equal(events[1].kind, "exam");
+  assert.equal(events[1].title, "考试 · 概率论");
+  assert.equal(events[1].location, "教3-201");
+  assert.equal(events[1].reminderMinutes, 45);
+});
+
+test("toIcs appends VALARM reminders and optional exams", () => {
+  const courses = normalizeCourses([
+    course({ dgksdm: "alarm-1", zc: "5", xq: "2", jcdm2: "01,02", kcmc: "信号与系统" }),
+  ]);
+  const exams = [
+    {
+      id: "ex-1",
+      course: "数字图像处理",
+      date: "2026-12-22",
+      time: "09:00-11:00",
+      location: "教2-527",
+    },
+  ];
+  const ics = toIcs(courses, new Date(2026, 7, 31), {
+    exams,
+    courseLeadMinutes: 20,
+    examLeadMinutes: 40,
+    includeAlarms: true,
+  });
+  assert.match(ics, /BEGIN:VALARM[\s\S]*?TRIGGER:-PT20M[\s\S]*?END:VALARM/);
+  assert.match(ics, /SUMMARY:考试 · 数字图像处理/);
+  assert.match(ics, /BEGIN:VALARM[\s\S]*?TRIGGER:-PT40M[\s\S]*?END:VALARM/);
+});
+
+test("buildCalendarSyncEvents includes pending DDLs with 2h sprint + 09:00 milestone reminders and skips done DDLs", () => {
+  const tasks = [
+    {
+      id: "task-done",
+      title: "已交作业",
+      dueDate: "2026-12-15",
+      dueTime: "23:59",
+      done: true,
+      milestones: ["1d", "0d"],
+    },
+    {
+      id: "task-open",
+      title: "嵌入式实验报告",
+      course: "嵌入式系统",
+      dueDate: "2026-12-12",
+      dueTime: "23:59",
+      done: false,
+      milestones: ["1d", "0d"],
+    },
+  ];
+  const events = buildCalendarSyncEvents([], [], {
+    tasks,
+    includeCourses: false,
+    includeExams: false,
+    includeTasks: true,
+    now: new Date(2026, 11, 10, 14, 0),
+  });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, "task");
+  assert.equal(events[0].taskId, "task-open");
+  assert.equal(events[0].title, "DDL · 嵌入式实验报告");
+  assert.equal(events[0].location, "嵌入式系统");
+  // startAt = 23:29, sprint at 21:59 => 90min; 0d 09:00 => 869min; 1d 09:00 => 2309min.
+  assert.deepEqual(events[0].reminderMinutesList, [90, 869, 2309]);
+
+  const ics = toIcs([], new Date(2026, 7, 31), { tasks, includeAlarms: true });
+  assert.match(ics, /SUMMARY:DDL · 嵌入式实验报告/);
+  assert.doesNotMatch(ics, /已交作业/);
+  assert.match(ics, /TRIGGER:-PT90M/);
+
+  // Urgent DDL already inside the final 2-hour window must still get a 0-minute fallback alert.
+  const urgentEvents = buildCalendarSyncEvents([], [], {
+    tasks: [
+      {
+        id: "task-urgent",
+        title: "加急作业",
+        dueDate: "2026-12-10",
+        dueTime: "15:00",
+        done: false,
+        milestones: ["0d"],
+      },
+    ],
+    includeCourses: false,
+    includeExams: false,
+    includeTasks: true,
+    now: new Date(2026, 11, 10, 14, 0),
+  });
+  assert.deepEqual(urgentEvents[0].reminderMinutesList, [0]);
+});
+
+test("toIcs folds long UTF-8 lines at 75 octets per RFC 5545", () => {
+  const courses = normalizeCourses([
+    course({
+      dgksdm: "long-1",
+      zc: "5",
+      xq: "2",
+      jcdm2: "01,02",
+      kcmc: "非常长的一门测试课程名称用于验证日历折行是否严格不超过七十五字节",
+      jxbmc: "信息工程24(1)班,信息工程24(2)班,信息工程24(3)班,信息工程24(4)班",
+    }),
+  ]);
+  const ics = toIcs(courses, new Date(2026, 7, 31));
+  const encoder = new TextEncoder();
+  const physicalLines = ics.split("\r\n");
+  assert.ok(physicalLines.some((line) => line.startsWith(" ")));
+  for (const line of physicalLines) {
+    assert.ok(encoder.encode(line).length <= 75, `Line exceeded 75 bytes: ${line}`);
+  }
+});
+
+
+
 

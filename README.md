@@ -2,7 +2,7 @@
 
 一个面向广东工业大学（GDUT）学生的本地优先（Local-First）Android 课表、考试、事项 DDL 与成绩管理 App，纯原生 Java 桥接 + 本地 WebView 界面，零后端依赖。
 
-**当前版本**：`v3.0.1`（`versionCode 48`）
+**当前版本**：`v3.0.2`（`versionCode 51`）
 
 ---
 
@@ -27,7 +27,7 @@
 - 适配小米 HyperOS（`param_v2` 焦点通知）、OPPO/一加/真我 ColorOS 16（流体云 / Android 16 实时通知）、vivo/iQOO OriginOS（`notification.superx.*`）及荣耀/华为/原生 Android 16 公共实时通知路径。
 - 内置 4 项后台静默推送必开权限向导（通知、精确闹钟、电池无限制一键放行、多品牌自启动直达）、首次同步课表后半屏引导与返回自动刷新状态。
 
-### 5. 原生 Android 桌面小组件（5 款）
+### 5. 原生 Android 桌面小组件（7 款）
 支持桌面打卡完成 DDL 并与应用内双向同步：
 - **今日课表**（2×2）
 - **待办DDL**（2×2）

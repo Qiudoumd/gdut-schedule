@@ -248,3 +248,12 @@ test("gradeDedupeKey does not drop distinct courses or terms that share cjdm", (
   ]);
   assert.equal(grades.length, 2);
 });
+
+test("gradeDedupeKey preserves distinct course codes with identical name and score in the same term", () => {
+  const grades = normalizeGrades([
+    row({ kcmc: "专业实验", kcbh: "CS101", xnxqdm: "202501", zcj: "90", cjjd: "4.0", xf: "1.0" }),
+    row({ kcmc: "专业实验", kcbh: "CS102", xnxqdm: "202501", zcj: "90", cjjd: "4.0", xf: "1.0" }),
+    row({ kcmc: "专业实验", kcbh: "CS101", xnxqdm: "202501", zcj: "90", cjjd: "4.0", xf: "1.0" }),
+  ]);
+  assert.equal(grades.length, 2);
+});
