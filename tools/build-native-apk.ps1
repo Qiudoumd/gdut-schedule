@@ -97,14 +97,32 @@ try {
 if ($compileExit -ne 0) { throw "aapt2 compile failed ($compileExit)" }
 
 Write-Host "[2/6] Linking resources and generating R.java"
+$isReleaseBuild = [bool]($env:GDUT_RELEASE_KEYSTORE -and (Test-Path $env:GDUT_RELEASE_KEYSTORE))
+$linkManifest = $manifest
+$aaptLinkExtra = @()
+if (!$isReleaseBuild) {
+    $debugManifest = Join-Path $work "AndroidManifest.debug.xml"
+    $manifestRaw = [System.IO.File]::ReadAllText($manifest, (New-Object System.Text.UTF8Encoding($false)))
+    $manifestDebug = $manifestRaw.Replace(
+        'android:authorities="edu.gdut.schedule.updateprovider"',
+        'android:authorities="edu.gdut.schedule.debug.updateprovider"'
+    ).Replace(
+        'android:label="@string/app_name"',
+        'android:label="广工课表(测试)"'
+    )
+    [System.IO.File]::WriteAllText($debugManifest, $manifestDebug, (New-Object System.Text.UTF8Encoding($false)))
+    $linkManifest = $debugManifest
+    $aaptLinkExtra = @("--rename-manifest-package", "edu.gdut.schedule.debug")
+}
 Push-Location $root
 try {
     & $aapt2 link `
     -o $unsigned `
     -I $androidJar `
-    --manifest $manifest `
+    --manifest $linkManifest `
     --java (Join-Path $work "gen") `
     --auto-add-overlay `
+    @aaptLinkExtra `
     $compiled
     $linkExit = $LASTEXITCODE
 } finally {
@@ -176,7 +194,6 @@ Write-Host "[4/6] Dexing Java classes"
 $classFiles = @(
     (Get-ChildItem $javacOutput -Recurse -Filter *.class | Select-Object -ExpandProperty FullName)
 )
-$isReleaseBuild = [bool]($env:GDUT_RELEASE_KEYSTORE -and (Test-Path $env:GDUT_RELEASE_KEYSTORE))
 $d8Args = @()
 if ($isReleaseBuild) { $d8Args += "--release" }
 $d8Args += @("--lib", $compileJar, "--min-api", "24", "--output", (Join-Path $work "dex"))

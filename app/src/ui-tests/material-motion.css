@@ -59,7 +59,7 @@
   overflow: hidden;
 }
 
-[data-ui-variant] button::after,
+[data-ui-variant] button:not(.mine-accordion-trigger):not(.wizard-switch)::after,
 [data-ui-variant] .course-block::after,
 [data-ui-variant] .week-chip::after {
   position: absolute;
@@ -82,7 +82,7 @@
     transform var(--md-duration-medium1) var(--md-ease-expressive);
 }
 
-[data-ui-variant] button:active::after,
+[data-ui-variant] button:not(.mine-accordion-trigger):not(.wizard-switch):active::after,
 [data-ui-variant] .course-block:active::after,
 [data-ui-variant] .week-chip:active::after {
   opacity: 0.11;
@@ -106,8 +106,12 @@
   content: none;
 }
 
-[data-ui-variant] button:is(.picker-choice, .calendar-day, .time-choice, .time-quick-chip):not(:disabled):not(.dock-item):active {
+[data-ui-variant] button:is(.picker-choice, .calendar-day, .time-choice, .time-quick-chip, .mine-accordion-trigger, .wizard-switch):not(:disabled):not(.dock-item):active {
   transform: none;
+}
+
+[data-ui-variant] .mine-accordion-trigger::after {
+  content: none;
 }
 
 [data-ui-variant] .icon-button:active,

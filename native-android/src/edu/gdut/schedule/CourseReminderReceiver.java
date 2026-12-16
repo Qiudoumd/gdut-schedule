@@ -42,6 +42,19 @@ public class CourseReminderReceiver extends BroadcastReceiver {
         if (intent == null) return;
         try {
             String action = intent.getAction();
+            if (AutoDndHelper.ACTION_DND_ON.equals(action)) {
+                AutoDndHelper.handleDndOn(context);
+                return;
+            }
+            if (AutoDndHelper.ACTION_DND_OFF.equals(action)) {
+                AutoDndHelper.handleDndOff(context);
+                return;
+            }
+            if (AutoDndHelper.ACTION_DND_ONE_CLASS.equals(action)) {
+                long endAt = intent.getLongExtra(AutoDndHelper.EXTRA_END_AT, 0L);
+                AutoDndHelper.activateForSingleClass(context, endAt);
+                return;
+            }
             int notificationId =
                 intent.getIntExtra(EXTRA_NOTIFICATION_ID, NOTIFICATION_ID);
             if (ACTION_CANCEL.equals(action) || ACTION_DISMISS_ISLAND.equals(action)) {
@@ -83,6 +96,7 @@ public class CourseReminderReceiver extends BroadcastReceiver {
                             if (forceRefresh || WidgetDataStore.needsPeriodicRefresh(appContext)) {
                                 WidgetDataStore.refreshAllWidgets(appContext);
                             }
+                            AutoDndHelper.reschedule(appContext);
                             FocusScheduler.scheduleNextMidnightWidgetRefresh(appContext);
                         } catch (Exception ignored) {
                         } finally {
@@ -100,6 +114,7 @@ public class CourseReminderReceiver extends BroadcastReceiver {
                     () -> {
                         try {
                             FocusScheduler.restore(appContext);
+                            AutoDndHelper.reschedule(appContext);
                         } catch (Exception ignored) {
                         } finally {
                             pending.finish();
@@ -216,6 +231,7 @@ public class CourseReminderReceiver extends BroadcastReceiver {
                 notificationId
             );
         }
+        WearableRelayHelper.relayIfEnabled(context, event);
     }
 
     static void ensureChannel(Context context) {
@@ -316,5 +332,59 @@ public class CourseReminderReceiver extends BroadcastReceiver {
             );
             builder.addAction(0, "已知晓", dismissPi);
         }
+    }
+
+    static void attachCourseDndAction(
+        Notification.Builder builder,
+        Context context,
+        JSONObject event,
+        int notificationId
+    ) {
+        if (builder == null || context == null || event == null) return;
+        if (!"course".equals(event.optString("kind", "course"))) return;
+        if (AutoDndHelper.isGlobalEnabled(context)) return;
+
+        long now = System.currentTimeMillis();
+        long startAt = event.optLong("startAt", 0L);
+        long endAt = event.optLong("endAt", 0L);
+        if (endAt <= now) {
+            endAt = startAt > now ? startAt + 95L * 60_000L : now + 90L * 60_000L;
+        }
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+
+        if (!AutoDndHelper.isGranted(context)) {
+            PendingIntent permPi = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    Intent permIntent = new Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
+                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (permIntent.resolveActivity(context.getPackageManager()) != null) {
+                        permPi = PendingIntent.getActivity(
+                            context,
+                            ("dnd-perm-" + notificationId).hashCode() & 0x7fffffff,
+                            permIntent,
+                            flags
+                        );
+                    }
+                } catch (Exception ignored) {
+                    permPi = null;
+                }
+            }
+            builder.addAction(0, "本节勿扰", permPi != null ? permPi : appIntent(context));
+            return;
+        }
+
+        Intent dndIntent = new Intent(context, CourseReminderReceiver.class);
+        dndIntent.setAction(AutoDndHelper.ACTION_DND_ONE_CLASS);
+        dndIntent.putExtra(AutoDndHelper.EXTRA_END_AT, endAt);
+        PendingIntent dndPi = PendingIntent.getBroadcast(
+            context,
+            ("dnd-one-" + notificationId).hashCode() & 0x7fffffff,
+            dndIntent,
+            flags
+        );
+        builder.addAction(0, "本节勿扰", dndPi);
     }
 }

@@ -18,14 +18,17 @@ import java.io.FileNotFoundException;
  * to the Android package installer via temporary URI grant permissions.
  */
 public final class UpdateApkProvider extends ContentProvider {
-    static final String AUTHORITY = "edu.gdut.schedule.updateprovider";
     static final String APK_PATH_SEGMENT = "gdut-schedule-update.apk";
     private static final String MIME_APK = "application/vnd.android.package-archive";
+
+    static String authority(Context context) {
+        return context.getPackageName() + ".updateprovider";
+    }
 
     static Uri apkUri(Context context) {
         return new Uri.Builder()
             .scheme("content")
-            .authority(AUTHORITY)
+            .authority(authority(context))
             .appendPath(APK_PATH_SEGMENT)
             .build();
     }
@@ -42,7 +45,7 @@ public final class UpdateApkProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        if (isValidApkUri(uri)) return MIME_APK;
+        if (isValidApkUri(getContext(), uri)) return MIME_APK;
         return null;
     }
 
@@ -55,7 +58,7 @@ public final class UpdateApkProvider extends ContentProvider {
         String sortOrder
     ) {
         Context ctx = getContext();
-        if (ctx == null || !isValidApkUri(uri)) return null;
+        if (ctx == null || !isValidApkUri(ctx, uri)) return null;
         File file = apkFile(ctx);
         if (!file.isFile()) return null;
         String[] cols =
@@ -80,7 +83,7 @@ public final class UpdateApkProvider extends ContentProvider {
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         Context ctx = getContext();
-        if (ctx == null || !isValidApkUri(uri)) {
+        if (ctx == null || !isValidApkUri(ctx, uri)) {
             throw new FileNotFoundException("Invalid update APK URI");
         }
         if (mode != null && !mode.equals("r")) {
@@ -108,9 +111,9 @@ public final class UpdateApkProvider extends ContentProvider {
         throw new UnsupportedOperationException("Read-only provider");
     }
 
-    private static boolean isValidApkUri(Uri uri) {
-        if (uri == null) return false;
-        return AUTHORITY.equals(uri.getAuthority())
+    private static boolean isValidApkUri(Context ctx, Uri uri) {
+        if (ctx == null || uri == null) return false;
+        return authority(ctx).equals(uri.getAuthority())
             && ("/" + APK_PATH_SEGMENT).equals(uri.getPath());
     }
 }

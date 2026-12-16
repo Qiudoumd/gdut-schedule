@@ -101,6 +101,9 @@ final class NativeLiveUpdateNotification {
                 .setStyle(new Notification.BigTextStyle().bigText(detail))
                 .setCategory(categoryFor(kind));
             CourseReminderReceiver.attachTaskActions(builder, context, event, notificationId);
+            if ("course".equals(kind)) {
+                CourseReminderReceiver.attachCourseDndAction(builder, context, event, notificationId);
+            }
 
             if (Build.VERSION.SDK_INT >= 36) {
                 Boolean promoted = FocusNotificationDispatcher.canPostPromoted(context);

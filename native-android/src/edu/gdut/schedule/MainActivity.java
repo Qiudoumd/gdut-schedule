@@ -66,6 +66,9 @@ public class MainActivity extends Activity {
     private static final String EXAM_API = BASE_URL + "/xsksap!getDataList.action";
     private static final String GRADE_API = BASE_URL + "/xskccjxx!getDataList.action";
     private static final String GRADE_DETAIL_API = BASE_URL + "/xscjsq!getCjDataList.action";
+    private static final String CLASSROOM_LIST_API = BASE_URL + "/xsgrkbcx!getQxkbDataList.action";
+    private static final String CREDIT_AUDIT_REFRESH_API = BASE_URL + "/xxzyxx!reGet.action";
+    private static final String CREDIT_AUDIT_API = BASE_URL + "/xxzyxx!xxzyList.action";
     private static final Pattern DEFAULT_WEEK =
         Pattern.compile("var\\s+val\\s*=\\s*''\\s*\\|\\|\\s*'(\\d{1,2})'");
     private static final int LOGIN_REQUEST = 3101;
@@ -73,6 +76,8 @@ public class MainActivity extends Activity {
     private static final int EXPORT_ICS_REQUEST = 3104;
     private static final int WIDGET_BG_REQUEST = 3105;
     private static final int CALENDAR_PERMISSION_REQUEST = 3106;
+    private static final int EXPORT_BACKUP_REQUEST = 3107;
+    private static final int IMPORT_BACKUP_REQUEST = 3108;
     private static final long MAX_BACKGROUND_BYTES = 80L * 1024L * 1024L;
     private static final long MAX_BACKGROUND_VIDEO_MS = 10_000L;
     private static final int MAX_RESPONSE_CHARS = 10_000_000;
@@ -90,6 +95,9 @@ public class MainActivity extends Activity {
     private String pendingBackgroundRequestId;
     private String pendingWidgetBgRequestId;
     private String pendingIcsFilePath;
+    private String pendingBackupFilePath;
+    private String pendingBackupExportRequestId;
+    private String pendingBackupImportRequestId;
     private String pendingCalendarAction;
     private String pendingCalendarPayload;
     private String pendingCalendarRequestId;
@@ -102,6 +110,8 @@ public class MainActivity extends Activity {
     private JSONObject deferredEventDetail;
     private boolean customBackgroundActive;
     private Boolean userDarkTheme;
+    private boolean lastKeyboardOpen;
+    private android.view.ViewTreeObserver.OnGlobalLayoutListener keyboardLayoutListener;
     private final Object backgroundFileLock = new Object();
     private final Object widgetFileLock = new Object();
     private final Runnable resumeRestoreTask =
@@ -144,6 +154,9 @@ public class MainActivity extends Activity {
             pendingBackgroundRequestId = savedInstanceState.getString("pendingBackgroundRequestId");
             pendingWidgetBgRequestId = savedInstanceState.getString("pendingWidgetBgRequestId");
             pendingIcsFilePath = savedInstanceState.getString("pendingIcsFilePath");
+            pendingBackupFilePath = savedInstanceState.getString("pendingBackupFilePath");
+            pendingBackupExportRequestId = savedInstanceState.getString("pendingBackupExportRequestId");
+            pendingBackupImportRequestId = savedInstanceState.getString("pendingBackupImportRequestId");
         }
         Intent launchIntent = getIntent();
         if (launchIntent != null
@@ -158,8 +171,29 @@ public class MainActivity extends Activity {
         configureWebView();
         rootContainer = new FrameLayout(this);
         rootContainer.setBackgroundColor(appSurfaceColor(isSystemDark()));
-        if (Build.VERSION.SDK_INT >= 35) {
-            Api35Insets.apply(rootContainer);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Api35Insets.apply(
+                rootContainer,
+                () -> dialogOpen,
+                (open, bottomPx) -> dispatchKeyboardState(open, dialogOpen ? 0 : bottomPx)
+            );
+        } else {
+            keyboardLayoutListener = () -> {
+                if (destroyed || rootContainer == null) return;
+                android.graphics.Rect rect = new android.graphics.Rect();
+                rootContainer.getWindowVisibleDisplayFrame(rect);
+                int rootHeight = rootContainer.getRootView().getHeight();
+                if (rootHeight > 0) {
+                    int diff = rootHeight - rect.height();
+                    boolean open = diff > rootHeight * 0.15;
+                    int targetPad = (open && dialogOpen) ? diff : 0;
+                    if (rootContainer.getPaddingBottom() != targetPad) {
+                        rootContainer.setPadding(0, 0, 0, targetPad);
+                    }
+                    dispatchKeyboardState(open, dialogOpen ? 0 : (open ? diff : 0));
+                }
+            };
+            rootContainer.getViewTreeObserver().addOnGlobalLayoutListener(keyboardLayoutListener);
         }
         rootContainer.addView(
             webView,
@@ -186,6 +220,15 @@ public class MainActivity extends Activity {
         }
         if (pendingIcsFilePath != null) {
             outState.putString("pendingIcsFilePath", pendingIcsFilePath);
+        }
+        if (pendingBackupFilePath != null) {
+            outState.putString("pendingBackupFilePath", pendingBackupFilePath);
+        }
+        if (pendingBackupExportRequestId != null) {
+            outState.putString("pendingBackupExportRequestId", pendingBackupExportRequestId);
+        }
+        if (pendingBackupImportRequestId != null) {
+            outState.putString("pendingBackupImportRequestId", pendingBackupImportRequestId);
         }
     }
 
@@ -234,6 +277,44 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
 
+    private int lastKeyboardHeightPx = -1;
+
+    private void dispatchKeyboardState(boolean open, int bottomPx) {
+        final float density = Math.max(1f, getResources().getDisplayMetrics().density);
+        final int cssBottomPx = open
+            ? Math.round(Math.max(0, bottomPx) / density)
+            : 0;
+        if (open == lastKeyboardOpen && cssBottomPx == lastKeyboardHeightPx) return;
+        lastKeyboardOpen = open;
+        lastKeyboardHeightPx = cssBottomPx;
+        WebView view = webView;
+        if (destroyed || view == null || !isTrustedPage()) return;
+        String js =
+            "document.documentElement.style.setProperty('--ime-bottom','"
+                + cssBottomPx
+                + "px');document.body.classList.toggle('is-keyboard-open',"
+                + open
+                + ");window.dispatchEvent(new CustomEvent('gdut-keyboard-change',{detail:{open:"
+                + open
+                + ",bottomPx:"
+                + cssBottomPx
+                + "}}));";
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            view.evaluateJavascript(js, null);
+        } else {
+            view.post(
+                () -> {
+                    if (destroyed || webView == null || !isTrustedPage()) return;
+                    webView.evaluateJavascript(js, null);
+                }
+            );
+        }
+    }
+
+    private void dispatchKeyboardState(boolean open) {
+        dispatchKeyboardState(open, 0);
+    }
+
     private boolean isSystemDark() {
         int mode = getResources().getConfiguration().uiMode
             & Configuration.UI_MODE_NIGHT_MASK;
@@ -245,14 +326,19 @@ public class MainActivity extends Activity {
         return Color.parseColor(dark ? "#101318" : "#F5F7FB");
     }
 
+    private int dialogKeyboardSurfaceColor(boolean dark) {
+        return Color.parseColor(dark ? "#101318" : "#F8FAFD");
+    }
+
     private void applySystemBars(boolean dark) {
         boolean lightIcons = dark || customBackgroundActive;
         int surfaceColor = appSurfaceColor(dark);
+        int rootBg = dialogOpen ? dialogKeyboardSurfaceColor(dark) : surfaceColor;
         getWindow().setStatusBarColor(surfaceColor);
         getWindow().setNavigationBarColor(surfaceColor);
         getWindow().getDecorView().setBackgroundColor(surfaceColor);
         if (rootContainer != null) {
-            rootContainer.setBackgroundColor(surfaceColor);
+            rootContainer.setBackgroundColor(rootBg);
         }
         if (webView != null) {
             webView.setBackgroundColor(surfaceColor);
@@ -390,7 +476,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    private volatile boolean dialogOpen = false;
+
     private final class ScheduleBridge {
+        @JavascriptInterface
+        public void setDialogOpen(boolean open) {
+            WebView view = webView;
+            if (view == null) return;
+            view.post(
+                () -> {
+                    if (!isTrustedPage()) return;
+                    dialogOpen = open;
+                    if (rootContainer != null) {
+                        boolean dark = userDarkTheme != null ? userDarkTheme : isSystemDark();
+                        rootContainer.setBackgroundColor(
+                            dialogOpen ? dialogKeyboardSurfaceColor(dark) : appSurfaceColor(dark)
+                        );
+                        rootContainer.requestApplyInsets();
+                    }
+                }
+            );
+        }
+
         @JavascriptInterface
         public void setSystemTheme(boolean dark) {
             WebView view = webView;
@@ -705,6 +812,8 @@ public class MainActivity extends Activity {
                                 CourseReminderReceiver.PINNED_TASK_NOTIFICATION_ID
                             );
                             CalendarSyncHelper.clearSyncedEvents(appContext);
+                            AutoDndHelper.clearAll(appContext);
+                            WearableRelayHelper.clearAll(appContext);
                         }
                     );
                 }
@@ -1248,6 +1357,437 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getAutomationStatus() {
+            if (destroyed || !pageTrusted) return "{}";
+            try {
+                Context appContext = getApplicationContext();
+                JSONObject out = new JSONObject();
+                out.put("wearable", WearableRelayHelper.getConfig(appContext));
+                out.put("dnd", AutoDndHelper.getStatus(appContext));
+                return out.toString();
+            } catch (Exception ignored) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean setWearableConfig(String configJson) {
+            if (destroyed || !pageTrusted) return false;
+            try {
+                WearableRelayHelper.saveConfig(getApplicationContext(), configJson);
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String sendWearableTest() {
+            if (destroyed || !pageTrusted) return "error";
+            try {
+                return WearableRelayHelper.sendTest(getApplicationContext());
+            } catch (Exception ignored) {
+                return "error";
+            }
+        }
+
+        @JavascriptInterface
+        public String sendWearableDelayedTest() {
+            if (destroyed || !pageTrusted) return "error";
+            try {
+                return WearableRelayHelper.sendTestDelayed(getApplicationContext(), 5000L);
+            } catch (Exception ignored) {
+                return "error";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean setAutoDndConfig(String configJson) {
+            if (destroyed || !pageTrusted) return false;
+            try {
+                Context appContext = getApplicationContext();
+                submitSchedulerTask(() -> AutoDndHelper.saveConfig(appContext, configJson));
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void syncAutoDndWindows(String windowsJson) {
+            if (windowsJson == null || windowsJson.length() > 200_000) return;
+            WebView view = webView;
+            if (view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    Context appContext = getApplicationContext();
+                    submitSchedulerTask(() -> AutoDndHelper.replaceWindows(appContext, windowsJson));
+                }
+            );
+        }
+
+        @JavascriptInterface
+        public boolean openDndSettings() {
+            if (destroyed || !pageTrusted) return false;
+            try {
+                return AutoDndHelper.openSettings(getApplicationContext());
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean exportBackupFile(String filename, String content, String requestId) {
+            if (requestId == null || !requestId.matches("backup-export-\\d{12,16}")) {
+                return false;
+            }
+            if (content == null || content.isEmpty() || content.length() > 5_000_000) {
+                postEvent("gdut-backup-export", requestId, false, null, "备份内容为空或超出 5MB 限制");
+                return false;
+            }
+            WebView view = webView;
+            if (destroyed || view == null || !pageTrusted) return false;
+            String safeName =
+                filename == null || filename.trim().isEmpty()
+                    ? "gdut-schedule-backup.json"
+                    : filename.replaceAll("[^a-zA-Z0-9._-]", "_");
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                submitTask(
+                    executor,
+                    () -> {
+                        if (exportBackupToDownloads(safeName, content, requestId)) {
+                            return;
+                        }
+                        WebView wv = webView;
+                        if (!destroyed && wv != null) {
+                            wv.post(() -> launchBackupCreateDocument(safeName, content, requestId));
+                        }
+                    }
+                );
+                return true;
+            }
+
+            view.post(() -> launchBackupCreateDocument(safeName, content, requestId));
+            return true;
+        }
+
+        private boolean exportBackupToDownloads(String safeName, String content, String requestId) {
+            android.content.ContentResolver resolver = getContentResolver();
+            Uri insertedUri = null;
+            try {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, safeName);
+                values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/json");
+                values.put(
+                    android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_DOWNLOADS
+                );
+                values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
+
+                insertedUri = resolver.insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    values
+                );
+                if (insertedUri == null) return false;
+
+                try (OutputStream out = resolver.openOutputStream(insertedUri, "wt")) {
+                    if (out == null) throw new IllegalStateException("openOutputStream returned null");
+                    out.write(content.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+
+                android.content.ContentValues done = new android.content.ContentValues();
+                done.put(android.provider.MediaStore.Downloads.IS_PENDING, 0);
+                resolver.update(insertedUri, done, null, null);
+
+                String actualName = safeName;
+                try (android.database.Cursor cursor = resolver.query(
+                    insertedUri,
+                    new String[] { android.provider.MediaStore.Downloads.DISPLAY_NAME },
+                    null,
+                    null,
+                    null
+                )) {
+                    if (cursor != null && cursor.moveToFirst()) {
+                        String queried = cursor.getString(0);
+                        if (queried != null && !queried.trim().isEmpty()) {
+                            actualName = queried.trim();
+                        }
+                    }
+                } catch (Exception ignored) {}
+
+                postEvent("gdut-backup-export", requestId, true, "已保存到手机 Download/" + actualName, null);
+                return true;
+            } catch (Exception ignored) {
+                if (insertedUri != null) {
+                    try {
+                        resolver.delete(insertedUri, null, null);
+                    } catch (Exception ignored2) {}
+                }
+                return false;
+            }
+        }
+
+        private void launchBackupCreateDocument(String safeName, String content, String requestId) {
+            if (destroyed || !isTrustedPage()) return;
+            try {
+                File tempBackup = new File(
+                    getCacheDir(),
+                    "pending-backup-" + System.currentTimeMillis() + ".json"
+                );
+                try (FileOutputStream fos = new FileOutputStream(tempBackup)) {
+                    fos.write(content.getBytes(StandardCharsets.UTF_8));
+                    fos.flush();
+                }
+                pendingBackupFilePath = tempBackup.getAbsolutePath();
+                pendingBackupExportRequestId = requestId;
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/json");
+                intent.putExtra(Intent.EXTRA_TITLE, safeName);
+                try {
+                    startActivityForResult(intent, EXPORT_BACKUP_REQUEST);
+                } catch (android.content.ActivityNotFoundException notFound) {
+                    intent.setType("*/*");
+                    startActivityForResult(intent, EXPORT_BACKUP_REQUEST);
+                }
+            } catch (Exception error) {
+                if (pendingBackupFilePath != null) {
+                    new File(pendingBackupFilePath).delete();
+                }
+                pendingBackupFilePath = null;
+                pendingBackupExportRequestId = null;
+                String msg = error.getMessage();
+                postEvent(
+                    "gdut-backup-export",
+                    requestId,
+                    false,
+                    null,
+                    msg == null || msg.isEmpty() ? "无法打开系统文件保存器" : "导出失败：" + msg
+                );
+            }
+        }
+
+        @JavascriptInterface
+        public boolean writeClipboardText(String text) {
+            if (destroyed || !pageTrusted) return false;
+            if (text == null || text.isEmpty() || text.length() > 2_000_000) return false;
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                return writeClipboardTextOnMainThread(text);
+            }
+            final boolean[] holder = new boolean[] { false };
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            runOnUiThread(
+                () -> {
+                    try {
+                        holder[0] = writeClipboardTextOnMainThread(text);
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            );
+            try {
+                latch.await(350L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return holder[0];
+        }
+
+        private boolean writeClipboardTextOnMainThread(String text) {
+            try {
+                Context appContext = getApplicationContext();
+                android.content.ClipboardManager clipboard =
+                    (android.content.ClipboardManager) appContext.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard == null) return false;
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("gdut-schedule", text));
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String readClipboardText() {
+            if (destroyed || !pageTrusted) return "";
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                return readClipboardTextOnMainThread();
+            }
+            final String[] holder = new String[] { "" };
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            runOnUiThread(
+                () -> {
+                    try {
+                        holder[0] = readClipboardTextOnMainThread();
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            );
+            try {
+                latch.await(350L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return holder[0] == null ? "" : holder[0];
+        }
+
+        private String readClipboardTextOnMainThread() {
+            try {
+                Context appContext = getApplicationContext();
+                android.content.ClipboardManager clipboard =
+                    (android.content.ClipboardManager) appContext.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard == null || !clipboard.hasPrimaryClip()) return "";
+                android.content.ClipData clip = clipboard.getPrimaryClip();
+                if (clip == null || clip.getItemCount() == 0) return "";
+                CharSequence raw = clip.getItemAt(0).coerceToText(appContext);
+                if (raw == null) return "";
+                String text = raw.toString();
+                return text.length() > 2_000_000 ? "" : text;
+            } catch (Exception ignored) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public String listDownloadBackups() {
+            if (destroyed || !pageTrusted) return "[]";
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "[]";
+            JSONArray list = new JSONArray();
+            try {
+                android.content.ContentResolver resolver = getContentResolver();
+                String[] projection = new String[] {
+                    android.provider.MediaStore.Downloads._ID,
+                    android.provider.MediaStore.Downloads.DISPLAY_NAME,
+                    android.provider.MediaStore.Downloads.SIZE,
+                    android.provider.MediaStore.Downloads.DATE_MODIFIED,
+                };
+                try (android.database.Cursor cursor = resolver.query(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    projection,
+                    android.provider.MediaStore.Downloads.DISPLAY_NAME + " LIKE ?",
+                    new String[] { "gdut-schedule-backup%.json" },
+                    android.provider.MediaStore.Downloads.DATE_MODIFIED + " DESC"
+                )) {
+                    if (cursor != null) {
+                        while (cursor.moveToNext() && list.length() < 8) {
+                            long id = cursor.getLong(0);
+                            String name = cursor.getString(1);
+                            long size = cursor.getLong(2);
+                            long modSec = cursor.getLong(3);
+                            Uri uri = android.content.ContentUris.withAppendedId(
+                                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                id
+                            );
+                            JSONObject item = new JSONObject();
+                            item.put("uri", uri.toString());
+                            item.put("name", name == null ? "backup.json" : name);
+                            item.put("size", size);
+                            item.put("modifiedAt", modSec * 1000L);
+                            list.put(item);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                return "[]";
+            }
+            return list.toString();
+        }
+
+        @JavascriptInterface
+        public boolean readDownloadBackup(String uriString, String requestId) {
+            if (requestId == null || !requestId.matches("backup-\\d{12,16}")) return false;
+            if (uriString == null || !uriString.startsWith("content://media/")) {
+                postEvent("gdut-backup-import", requestId, false, null, "无效的备份文件路径");
+                return false;
+            }
+            if (destroyed || webView == null || !pageTrusted) return false;
+            submitTask(
+                executor,
+                () -> {
+                    try {
+                        Uri uri = Uri.parse(uriString);
+                        try (InputStream in = getContentResolver().openInputStream(uri)) {
+                            if (in == null) {
+                                postEvent("gdut-backup-import", requestId, false, null, "无法读取该备份文件");
+                                return;
+                            }
+                            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                            byte[] buf = new byte[8192];
+                            int total = 0;
+                            int n;
+                            while ((n = in.read(buf)) != -1) {
+                                total += n;
+                                if (total > 5_000_000) {
+                                    postEvent("gdut-backup-import", requestId, false, null, "备份文件超出 5MB 限制");
+                                    return;
+                                }
+                                baos.write(buf, 0, n);
+                            }
+                            String text = baos.toString(StandardCharsets.UTF_8.name());
+                            postEvent("gdut-backup-import", requestId, true, text, null);
+                        }
+                    } catch (Exception err) {
+                        String msg = err.getMessage();
+                        postEvent(
+                            "gdut-backup-import",
+                            requestId,
+                            false,
+                            null,
+                            msg == null || msg.isEmpty() ? "读取备份文件失败" : msg
+                        );
+                    }
+                }
+            );
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean importBackupFile(String requestId) {
+            if (requestId == null || !requestId.matches("backup-\\d{12,16}")) return false;
+            WebView view = webView;
+            if (destroyed || view == null || !pageTrusted) return false;
+            view.post(
+                () -> {
+                    if (destroyed || !isTrustedPage()) return;
+                    try {
+                        pendingBackupImportRequestId = requestId;
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                        intent.putExtra(
+                            Intent.EXTRA_MIME_TYPES,
+                            new String[] { "application/json", "text/plain" }
+                        );
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            intent.putExtra(
+                                android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                                android.provider.DocumentsContract.buildDocumentUri(
+                                    "com.android.externalstorage.documents",
+                                    "primary:Download"
+                                )
+                            );
+                        }
+                        try {
+                            startActivityForResult(intent, IMPORT_BACKUP_REQUEST);
+                        } catch (android.content.ActivityNotFoundException notFound) {
+                            Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                            fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                            fallback.setType("*/*");
+                            startActivityForResult(fallback, IMPORT_BACKUP_REQUEST);
+                        }
+                    } catch (Exception ignored) {
+                        pendingBackupImportRequestId = null;
+                        postEvent("gdut-backup-import", requestId, false, null, "无法打开文件选择器");
+                    }
+                }
+            );
+            return true;
+        }
+
+        @JavascriptInterface
         public boolean openExactAlarmSettings() {
             if (destroyed || !pageTrusted) return false;
             try {
@@ -1540,6 +2080,146 @@ public class MainActivity extends Activity {
                                     false,
                                     null,
                                     message == null ? "成绩请求失败" : message
+                                );
+                            }
+                        }
+                    );
+                }
+            );
+        }
+
+        @JavascriptInterface
+        public void fetchClassrooms(
+            String semester,
+            String campus,
+            String building,
+            String week,
+            String weekday,
+            boolean includeInventory,
+            String requestId
+        ) {
+            if (requestId == null || !requestId.matches("rooms-\\d{12,16}")) return;
+            String safeTerm = semester != null && semester.matches("\\d{6}") ? semester : "";
+            String safeCampus = campus != null && campus.matches("\\d{1,12}") ? campus : "";
+            String safeBuilding = building != null && building.matches("\\d{1,12}") ? building : "";
+            String safeWeek = week != null && week.matches("\\d{1,2}") ? week : "";
+            String safeWeekday = weekday != null && weekday.matches("[1-7]") ? weekday : "";
+            if (safeTerm.isEmpty() || safeBuilding.isEmpty() || safeWeek.isEmpty() || safeWeekday.isEmpty()) {
+                postEvent("gdut-classrooms", requestId, false, null, "查询参数无效");
+                return;
+            }
+            WebView view = webView;
+            if (view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed) return;
+                    if (!isTrustedPage()) {
+                        postEvent("gdut-classrooms", requestId, false, null, "页面来源校验失败，请重新打开 App");
+                        return;
+                    }
+                    submitTask(
+                        executor,
+                        () -> {
+                            try {
+                                JSONArray dayRows = new JSONArray();
+                                int total = -1;
+                                for (int page = 1; page <= 12; page++) {
+                                    String body = "xnxqdm=" + safeTerm
+                                        + "&xqdm=" + safeCampus
+                                        + "&jzwdm=" + safeBuilding
+                                        + "&zc=" + safeWeek
+                                        + "&xq=" + safeWeekday
+                                        + "&page=" + page
+                                        + "&rows=200";
+                                    String response = requestPost(CLASSROOM_LIST_API, body);
+                                    JSONObject pageData = parseJsonObjectResponse(response);
+                                    int reportedTotal = pageData.optInt("total", -1);
+                                    if (reportedTotal >= 0) total = reportedTotal;
+                                    JSONArray pageRows = pageData.optJSONArray("rows");
+                                    int count = pageRows == null ? 0 : pageRows.length();
+                                    for (int i = 0; i < count; i++) {
+                                        dayRows.put(pageRows.get(i));
+                                    }
+                                    if (count == 0) break;
+                                    if (total >= 0 && dayRows.length() >= total) break;
+                                    if (total < 0 && count < 200) break;
+                                }
+
+                                JSONArray inventoryRooms = new JSONArray();
+                                if (includeInventory) {
+                                    java.util.LinkedHashSet<String> roomSet = new java.util.LinkedHashSet<>();
+                                    for (int page = 1; page <= 3; page++) {
+                                        String invBody = "xnxqdm=" + safeTerm
+                                            + "&xqdm=" + safeCampus
+                                            + "&jzwdm=" + safeBuilding
+                                            + "&page=" + page
+                                            + "&rows=300";
+                                        String invResp = requestPost(CLASSROOM_LIST_API, invBody);
+                                        JSONObject invData = parseJsonObjectResponse(invResp);
+                                        JSONArray invRows = invData.optJSONArray("rows");
+                                        int invCount = invRows == null ? 0 : invRows.length();
+                                        for (int i = 0; i < invCount; i++) {
+                                            JSONObject row = invRows.optJSONObject(i);
+                                            if (row == null) continue;
+                                            String room = row.optString("jxcdmc", "").trim();
+                                            if (!room.isEmpty()) roomSet.add(room);
+                                        }
+                                        if (invCount < 300) break;
+                                    }
+                                    for (String r : roomSet) inventoryRooms.put(r);
+                                }
+
+                                JSONObject out = new JSONObject();
+                                out.put("dayRows", dayRows);
+                                out.put("inventoryRooms", inventoryRooms);
+                                postEvent("gdut-classrooms", requestId, true, out.toString(), null);
+                            } catch (Exception error) {
+                                String message = error.getMessage();
+                                postEvent(
+                                    "gdut-classrooms",
+                                    requestId,
+                                    false,
+                                    null,
+                                    message == null ? "空教室查询失败" : message
+                                );
+                            }
+                        }
+                    );
+                }
+            );
+        }
+
+        @JavascriptInterface
+        public void fetchCreditAudit(String requestId) {
+            if (requestId == null || !requestId.matches("audit-\\d{12,16}")) return;
+            WebView view = webView;
+            if (view == null) return;
+            view.post(
+                () -> {
+                    if (destroyed) return;
+                    if (!isTrustedPage()) {
+                        postEvent("gdut-credit-audit", requestId, false, null, "页面来源校验失败，请重新打开 App");
+                        return;
+                    }
+                    submitTask(
+                        executor,
+                        () -> {
+                            try {
+                                try {
+                                    requestPost(CREDIT_AUDIT_REFRESH_API, "");
+                                } catch (Exception ignored) {
+                                    // Best-effort recalculate before reading summary
+                                }
+                                String response = requestPost(CREDIT_AUDIT_API, "");
+                                postEvent("gdut-credit-audit", requestId, true, response, null);
+                            } catch (Exception error) {
+                                String message = error.getMessage();
+                                postEvent(
+                                    "gdut-credit-audit",
+                                    requestId,
+                                    false,
+                                    null,
+                                    message == null ? "培养方案学分读取失败" : message
                                 );
                             }
                         }
@@ -2523,6 +3203,103 @@ public class MainActivity extends Activity {
                     }
                 }
             );
+            return;
+        }
+        if (requestCode == EXPORT_BACKUP_REQUEST) {
+            String backupPath = pendingBackupFilePath;
+            String exportRequestId = pendingBackupExportRequestId;
+            pendingBackupFilePath = null;
+            pendingBackupExportRequestId = null;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || backupPath == null) {
+                if (backupPath != null) new File(backupPath).delete();
+                if (exportRequestId != null) {
+                    postEvent("gdut-backup-export", exportRequestId, false, null, "已取消导出备份");
+                }
+                return;
+            }
+            Uri target = data.getData();
+            submitTask(
+                executor,
+                () -> {
+                    File src = new File(backupPath);
+                    try {
+                        if (!src.exists()) {
+                            if (exportRequestId != null) {
+                                postEvent("gdut-backup-export", exportRequestId, false, null, "临时备份文件已失效，请重试");
+                            }
+                            return;
+                        }
+                        try (
+                            InputStream input = new java.io.FileInputStream(src);
+                            OutputStream output = getContentResolver().openOutputStream(target, "wt")
+                        ) {
+                            if (output == null) {
+                                throw new IllegalStateException("无法写入目标文件");
+                            }
+                            byte[] buf = new byte[8192];
+                            int read;
+                            while ((read = input.read(buf)) > 0) {
+                                output.write(buf, 0, read);
+                            }
+                            output.flush();
+                        }
+                        if (exportRequestId != null) {
+                            postEvent("gdut-backup-export", exportRequestId, true, "备份文件已保存成功", null);
+                        }
+                    } catch (Exception error) {
+                        if (exportRequestId != null) {
+                            String msg = error.getMessage();
+                            postEvent(
+                                "gdut-backup-export",
+                                exportRequestId,
+                                false,
+                                null,
+                                msg == null || msg.isEmpty() ? "保存备份失败" : "保存备份失败：" + msg
+                            );
+                        }
+                    } finally {
+                        src.delete();
+                    }
+                }
+            );
+            return;
+        }
+        if (requestCode == IMPORT_BACKUP_REQUEST) {
+            String requestId = pendingBackupImportRequestId;
+            pendingBackupImportRequestId = null;
+            if (requestId == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                postEvent("gdut-backup-import", requestId, false, null, "已取消选择备份文件");
+                return;
+            }
+            Uri source = data.getData();
+            submitTask(
+                executor,
+                () -> {
+                    try (InputStream input = getContentResolver().openInputStream(source)) {
+                        if (input == null) {
+                            postEvent("gdut-backup-import", requestId, false, null, "无法读取所选备份文件");
+                            return;
+                        }
+                        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int total = 0;
+                        int read;
+                        while ((read = input.read(buf)) > 0) {
+                            total += read;
+                            if (total > 5_000_000) {
+                                postEvent("gdut-backup-import", requestId, false, null, "备份文件体积过大");
+                                return;
+                            }
+                            baos.write(buf, 0, read);
+                        }
+                        String content = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                        postEvent("gdut-backup-import", requestId, true, content, null);
+                    } catch (Exception error) {
+                        postEvent("gdut-backup-import", requestId, false, null, "读取备份文件失败");
+                    }
+                }
+            );
         }
     }
 
@@ -2764,6 +3541,12 @@ public class MainActivity extends Activity {
             Api33Back.unregister(this, backInvokedCallback);
             backInvokedCallback = null;
         }
+        if (rootContainer != null && keyboardLayoutListener != null) {
+            try {
+                rootContainer.getViewTreeObserver().removeOnGlobalLayoutListener(keyboardLayoutListener);
+            } catch (Exception ignored) {}
+            keyboardLayoutListener = null;
+        }
         WebView view = webView;
         if (view != null) {
             view.removeCallbacks(resumeRestoreTask);
@@ -2805,21 +3588,26 @@ public class MainActivity extends Activity {
     }
 
     private static final class Api35Insets {
-        static void apply(View root) {
+        interface DialogOpenCheck {
+            boolean isDialogOpen();
+        }
+
+        interface ImeListener {
+            void onImeChanged(boolean open, int bottomPx);
+        }
+
+        static void apply(View root, DialogOpenCheck dialogCheck, ImeListener listener) {
             root.setOnApplyWindowInsetsListener(
                 (view, insets) -> {
-                    // Keep WebView edge-to-edge full-screen so theme surfaces and
-                    // custom wallpapers extend under the status/navigation bars while
-                    // CSS env(safe-area-inset-*) handles content safe areas.
-                    // Only pad the root container when the soft keyboard (IME) is open.
                     Insets ime = insets.getInsets(WindowInsets.Type.ime());
-                    view.setPadding(0, 0, 0, ime.bottom);
-                    if (ime.bottom <= 0) {
-                        return insets;
+                    boolean inDialog = dialogCheck != null && dialogCheck.isDialogOpen();
+                    // In modal dialogs, use native padding resizing (same as v3.0.3) for rock-solid IME positioning.
+                    // Outside dialogs (e.g. main-screen grade search), keep edge-to-edge so custom wallpapers never clip black.
+                    view.setPadding(0, 0, 0, inDialog ? ime.bottom : 0);
+                    if (listener != null) {
+                        listener.onImeChanged(ime.bottom > 0, ime.bottom);
                     }
-                    return new WindowInsets.Builder(insets)
-                        .setInsets(WindowInsets.Type.ime(), Insets.NONE)
-                        .build();
+                    return insets;
                 }
             );
         }

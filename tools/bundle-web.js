@@ -30,6 +30,9 @@ const APP_MODULES = [
   "grades-view.js",
   "tasks.js",
   "tasks-view.js",
+  "backup.js",
+  "social-ddl.js",
+  "phase4.js",
 ];
 
 const [
@@ -97,6 +100,30 @@ if (!examImportBlock.test(appSource)) {
 const gradeImportBlock = /^import\s+\{[^}]*\}\s+from\s+"\.\/grades\.js";\s*/m;
 if (!gradeImportBlock.test(appSource)) {
   throw new Error("Could not find the grades.js import in app/src/app.js");
+}
+
+const bundledFiles = new Set([
+  "schedule.js",
+  "exams.js",
+  "grades.js",
+  ...APP_MODULES,
+]);
+const localImportCheck = /^import\s+\{[^}]*\}\s+from\s+"\.\/([a-zA-Z0-9_-]+\.js)";\s*/gm;
+for (const [label, src] of [
+  ["schedule.js", scheduleSource],
+  ["exams.js", examsSource],
+  ["grades.js", gradesSource],
+  ["app.js", appSource],
+  ...APP_MODULES.map((file, index) => [file, appModuleSources[index]]),
+]) {
+  for (const match of src.matchAll(localImportCheck)) {
+    const targetFile = match[1];
+    if (!bundledFiles.has(targetFile)) {
+      throw new Error(
+        `Unbundled local module "./${targetFile}" imported by ${label}. Add it to APP_MODULES in tools/bundle-web.js.`,
+      );
+    }
+  }
 }
 
 const localImportBlock = /^import\s+\{[^}]*\}\s+from\s+"\.\/[a-zA-Z0-9_-]+\.js";\s*/gm;

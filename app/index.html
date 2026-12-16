@@ -70,14 +70,31 @@
           </section>
 
           <div id="today-banner" class="today-banner hidden" aria-label="今日课程聚焦"></div>
-          <div id="schedule-state" class="schedule-state"></div>
+          <div class="schedule-status-row">
+            <div id="schedule-state" class="schedule-state"></div>
+            <div class="timetable-hint-actions">
+              <button id="partner-toggle-btn" class="weekend-toggle-btn partner-toggle-btn" type="button">
+                好友 / TA
+              </button>
+              <button id="weekend-toggle" class="weekend-toggle-btn" type="button">
+                仅看工作日
+              </button>
+            </div>
+          </div>
           <div class="timetable-hint">
             <span id="timetable-mode-hint">7 天同屏显示</span>
             <span>点课程或蓝色考试块可查看详情</span>
-            <button id="weekend-toggle" class="weekend-toggle-btn" type="button">
-              仅看工作日
-            </button>
           </div>
+
+          <div id="partner-bar" class="partner-bar hidden" aria-label="好友课表与共同空闲切换">
+            <div id="partner-mode-seg" class="partner-mode-seg" role="tablist" aria-label="课表对比模式">
+              <button class="is-active" data-partner-mode="compare" type="button" role="tab" aria-selected="true">共同课程</button>
+              <button data-partner-mode="me" type="button" role="tab" aria-selected="false">我的</button>
+              <button data-partner-mode="ta" type="button" role="tab" aria-selected="false">仅看 TA</button>
+            </div>
+            <button id="partner-manage-btn" class="partner-mgr-btn" type="button">分享/切换</button>
+          </div>
+          <div id="partner-free-banner" class="partner-free-banner hidden" aria-live="polite"></div>
 
           <div class="timetable-card">
             <div id="timetable-grid" class="timetable-grid" aria-live="polite"></div>
@@ -86,6 +103,7 @@
           <section class="calendar-export">
             <div class="action-row">
               <button id="custom-schedule-btn" class="secondary-button" type="button">自定义课表</button>
+              <button id="open-room-query-btn" class="primary-button" type="button">查空教室</button>
             </div>
           </section>
         </section>
@@ -138,6 +156,7 @@
               <p id="exam-summary" class="week-range">登录后同步学校考试列表</p>
             </div>
             <div class="exam-hero-actions">
+              <button id="task-parse-btn" class="secondary-button compact-primary hidden" type="button">粘贴识别</button>
               <button id="task-add" class="primary-button compact-primary hidden" type="button">添加事项</button>
               <button id="exam-add" class="primary-button compact-primary" type="button">添加考试</button>
               <button id="exam-refresh" class="round-button exam-refresh" type="button" aria-label="刷新考试安排">
@@ -163,6 +182,12 @@
             <div class="exam-meta">
               <span id="exam-count" class="count-pill">尚未同步</span>
               <span id="exam-last-sync">还没有考试数据</span>
+              <button id="exam-partner-import-btn" class="exam-partner-import-btn" type="button">+ 导入好友考试</button>
+            </div>
+            <div id="exam-partner-seg" class="exam-partner-seg hidden" role="tablist" aria-label="考试来源切换">
+              <button class="is-active" data-exam-partner="all" type="button" role="tab" aria-selected="true">合并对比</button>
+              <button data-exam-partner="me" type="button" role="tab" aria-selected="false">我的考试</button>
+              <button data-exam-partner="partner" type="button" role="tab" aria-selected="false">TA 的考试</button>
             </div>
 
             <div id="exam-state" class="exam-state" aria-live="polite"></div>
@@ -240,24 +265,126 @@
             连接学校教务
           </button>
 
-          <div id="grade-term-nav-card" class="grade-term-nav-card hidden">
-            <div class="grade-term-nav-head">
-              <span>按学期切换</span>
-              <span>支持横滑切换</span>
+          <div id="grade-tools-bar" class="grade-tools-bar hidden">
+            <div class="grade-tool-row">
+              <button
+                id="grade-scores-toggle"
+                class="grade-tool-btn"
+                type="button"
+                aria-expanded="false"
+                aria-controls="grade-scores-panel"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M9 11h6M9 15h4M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z" />
+                </svg>
+                <span>考试成绩</span>
+              </button>
+              <button
+                id="grade-analytics-toggle"
+                class="grade-tool-btn"
+                type="button"
+                aria-expanded="false"
+                aria-controls="grade-analytics-card"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 18V9M10 18V5M16 18v-7M22 18H2" />
+                </svg>
+                <span>学分趋势</span>
+              </button>
+              <button id="grade-calc-open" class="grade-tool-btn" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="5" y="3" width="14" height="18" rx="3" />
+                  <path d="M8 7h8M8 12h2M12 12h4M8 16h2M12 16h4" />
+                </svg>
+                <span>绩点测算</span>
+              </button>
             </div>
-            <div id="grade-term-chips" class="grade-term-chips" role="tablist" aria-label="学期筛选"></div>
+            <p id="grade-idle-hint" class="grade-idle-hint">点上方按钮查看成绩明细、趋势或测算绩点</p>
           </div>
 
-          <div id="grade-semester-viewport" class="grade-semester-viewport">
-            <div id="grade-semester-list" class="grade-semester-list" aria-live="polite"></div>
-          </div>
+          <section id="grade-analytics-card" class="grade-analytics-card hidden" aria-label="学分与绩点走势">
+            <div class="grade-analytics-head">
+              <h3>学期 GPA 走势</h3>
+              <div id="grade-trend-tabs" class="grade-mini-tabs" role="tablist" aria-label="走势范围">
+                <button class="grade-mini-tab is-active" data-grade-trend="all" type="button" role="tab" aria-selected="true">全部</button>
+                <button class="grade-mini-tab" data-grade-trend="required" type="button" role="tab" aria-selected="false">仅必修</button>
+              </div>
+            </div>
+            <div class="grade-trend-wrap">
+              <div class="grade-trend-tooltip">
+                <span id="grade-trend-caption">点击圆点查看各学期明细</span>
+                <strong id="grade-trend-value">—</strong>
+              </div>
+              <svg id="grade-trend-svg" class="grade-trend-svg" viewBox="0 0 320 118" aria-label="学期 GPA 折线图"></svg>
+            </div>
+            <div class="grade-analytics-head">
+              <h3>已修学分分类统计</h3>
+              <div id="grade-cat-dim-tabs" class="grade-mini-tabs" role="tablist" aria-label="分类维度">
+                <button class="grade-mini-tab is-active" data-grade-cat-dim="courseType" type="button" role="tab" aria-selected="true">按细分分类</button>
+                <button class="grade-mini-tab" data-grade-cat-dim="courseCategory" type="button" role="tab" aria-selected="false">按课程大类</button>
+              </div>
+            </div>
+            <p id="grade-cat-note" class="grade-cat-note"></p>
+            <div id="grade-cat-list" class="grade-cat-list"></div>
 
-          <aside class="grade-rule-note">
-            <strong>绩点口径</strong>
-            <span>
-              学期及累计平均绩点均按学校接口返回的课程绩点 × 学分加权；未返回数值绩点或学分的课程会保留成绩，但不计入平均绩点。点击含分项课程可展开查看平时/实验/期中/期末卷面构成与占比。
-            </span>
-          </aside>
+            <div class="grade-audit-divider"></div>
+            <div class="grade-analytics-head">
+              <h3>毕业学分要求对照</h3>
+              <div class="grade-audit-head-actions">
+                <button id="grade-audit-filter-btn" class="grade-mini-tab is-active" type="button" aria-pressed="true">只看未达标</button>
+                <button id="grade-audit-sync-btn" class="grade-mini-tab" type="button">同步培养方案</button>
+              </div>
+            </div>
+            <div id="grade-audit-hero" class="grade-audit-hero hidden"></div>
+            <div id="grade-audit-list" class="grade-audit-list">
+              <p class="grade-cat-note">点击「同步培养方案」读取教务官方毕业学分进度（无需评教即可查看）。</p>
+            </div>
+          </section>
+
+          <div id="grade-scores-panel" class="grade-scores-panel hidden" aria-label="考试成绩明细">
+            <div class="grade-search-shell">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+              <input
+                id="grade-search-input"
+                type="search"
+                placeholder="跨学期搜索课程（如：数学、信号、英语）"
+                autocomplete="off"
+                aria-label="跨学期搜索课程"
+              />
+              <button
+                id="grade-search-clear"
+                class="grade-search-clear hidden"
+                type="button"
+                aria-label="清空搜索"
+              >
+                ×
+              </button>
+            </div>
+
+            <div id="grade-filter-banner" class="grade-filter-banner hidden" aria-live="polite"></div>
+
+            <div id="grade-term-nav-card" class="grade-term-nav-card hidden">
+              <div class="grade-term-nav-head">
+                <span>按学期切换</span>
+                <span>支持横滑切换</span>
+              </div>
+              <div id="grade-term-chips" class="grade-term-chips" role="tablist" aria-label="学期筛选"></div>
+            </div>
+
+            <div id="grade-semester-viewport" class="grade-semester-viewport">
+              <div id="grade-semester-list" class="grade-semester-list" aria-live="polite"></div>
+            </div>
+
+            <aside class="grade-rule-note">
+              <strong>绩点口径</strong>
+              <span>
+                学期及累计平均绩点均按学校接口返回的课程绩点 × 学分加权；未返回数值绩点或学分的课程会保留成绩，但不计入平均绩点。点击含分项课程可展开查看平时/实验/期中/期末卷面构成与占比。
+              </span>
+            </aside>
+          </div>
         </section>
 
         <section id="personalize-view" class="view-panel hidden" aria-label="自定义">
@@ -494,17 +621,30 @@
         </section>
 
         <section id="mine-view" class="view-panel hidden" aria-label="我的">
-          <section class="profile-card">
-            <div class="profile-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24">
-                <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0" />
-              </svg>
+          <section class="profile-card mine-profile-card">
+            <div class="mine-profile-top">
+              <div class="mine-profile-id">
+                <div class="profile-mark" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0" />
+                  </svg>
+                </div>
+                <div>
+                  <p class="card-kicker">广东工业大学 · v3.1.0</p>
+                  <h2>我的课表</h2>
+                  <p id="account-status" class="profile-status">未连接学校教务</p>
+                </div>
+              </div>
+              <span id="sync-status" class="mine-status-pill" aria-live="polite">未连接</span>
             </div>
-            <div>
-              <p class="card-kicker">广东工业大学 · v3.0.3.1</p>
-              <h2>我的课表</h2>
-              <p id="account-status" class="profile-status">未连接学校教务</p>
+            <p class="settings-copy compact-copy">
+              登录会打开学校官方统一认证页。账号密码只在学校页面提交，App 不保存密码。
+            </p>
+            <div class="mine-profile-actions">
+              <button id="login-btn" class="primary-button" type="button">连接学校教务</button>
+              <button id="import-btn" class="quiet-button" type="button">剪贴板导入</button>
             </div>
+            <p id="mine-error" class="inline-error" aria-live="polite"></p>
           </section>
 
           <section id="mine-permission-banner" class="permission-banner hidden" aria-live="polite">
@@ -520,305 +660,465 @@
               <div class="app-update-copy">
                 <div class="app-update-title-line">
                   <strong>应用版本与更新</strong>
-                  <span id="app-update-pill" class="count-pill">v3.0.3.1</span>
+                  <span id="app-update-pill" class="count-pill">v3.1.0</span>
                 </div>
-                <p id="app-update-sub" class="settings-copy compact-copy">支持国内 CDN 通道检测新版本并一键安装</p>
+                <p id="app-update-sub" class="settings-copy compact-copy">每次启动自动静默检查 · 国内实时加速源</p>
               </div>
               <button id="app-update-check-btn" class="quiet-button" type="button">检查更新</button>
             </div>
           </section>
 
-          <section class="settings-card">
-            <div class="settings-heading">
-              <div>
-                <p class="card-kicker">学校数据</p>
-                <h3>登录与同步</h3>
-              </div>
-              <span id="sync-status" class="status-dot" aria-hidden="true"></span>
-            </div>
-            <p class="settings-copy">
-              登录会打开学校官方统一认证页。账号密码只在学校页面提交，App 不保存密码。
-            </p>
-            <button id="login-btn" class="primary-button" type="button">连接学校教务</button>
-            <button id="import-btn" class="text-button" type="button">已有接口数据？从剪贴板导入</button>
-            <p id="mine-error" class="inline-error" aria-live="polite"></p>
-          </section>
-
-          <section class="settings-card compact-card">
-            <div class="settings-heading">
-              <div>
+          <!-- 主题卡 1：外观与显示模式 -->
+          <section class="settings-card compact-card mine-accordion" data-mine-accordion="theme">
+            <button class="mine-accordion-trigger" type="button" aria-expanded="false" aria-controls="mine-panel-theme">
+              <div class="mine-accordion-head-copy">
                 <p class="card-kicker">外观</p>
                 <h3>显示模式</h3>
+                <p id="mine-theme-summary" class="mine-accordion-summary">当前：跟随系统</p>
               </div>
-              <span id="theme-status" class="count-pill">跟随系统</span>
-            </div>
-            <p id="theme-description" class="settings-copy">
-              跟随系统时，App 会随 Android 的深浅色设置自动切换。
-            </p>
-            <div
-              id="theme-control"
-              class="segmented-control theme-segmented"
-              role="group"
-              aria-label="显示模式"
-            >
-              <button class="segmented-option is-selected" data-theme-mode="system" type="button" aria-pressed="true">
-                跟随系统
-              </button>
-              <button class="segmented-option" data-theme-mode="light" type="button" aria-pressed="false">
-                浅色
-              </button>
-              <button class="segmented-option" data-theme-mode="dark" type="button" aria-pressed="false">
-                深色
-              </button>
-            </div>
-          </section>
-
-          <section class="settings-card compact-card">
-            <div class="settings-heading">
-              <div>
-                <h3>隐私</h3>
-              </div>
-            </div>
-            <p class="settings-copy">
-              课表、考试与成绩保存在本机。App 不收集学号、密码、Cookie 或这些教务数据，也不会上传到第三方服务器。
-            </p>
-            <button id="about-btn" class="quiet-button" type="button">查看隐私说明</button>
-          </section>
-
-          <section class="settings-card compact-card">
-            <div class="settings-heading">
-              <div>
-                <h3>本地数据</h3>
-              </div>
-            </div>
-            <p id="last-sync" class="settings-copy">尚未同步课表。</p>
-            <button id="clear-data" class="danger-button" type="button">清除本地课表、考试与成绩</button>
-          </section>
-
-          <section id="calendar-sync-card" class="settings-card compact-card calendar-sync-card">
-            <div class="settings-heading">
-              <div>
-                <p id="calendar-sync-kicker" class="card-kicker">系统日历联动</p>
-                <h3>同步到系统日历</h3>
-              </div>
-              <span id="calendar-sync-pill" class="count-pill">未同步</span>
-            </div>
-            <p id="calendar-sync-copy" class="settings-copy">
-              将剩余课程与考试写入手机自带日历。vivo / 华为 / 荣耀系统日历自带提醒白名单，到点可直接触发原子岛与锁屏日程；重复同步自动更新，不会改动你的私人日程。
-            </p>
-            <div class="calendar-sync-options" role="group" aria-label="同步内容">
-              <button
-                id="calendar-sync-courses"
-                class="calendar-sync-chip is-selected"
-                type="button"
-                aria-pressed="true"
-              >
-                <span>剩余课程</span>
-                <span class="calendar-sync-check" aria-hidden="true">✓</span>
-              </button>
-              <button
-                id="calendar-sync-exams"
-                class="calendar-sync-chip is-selected"
-                type="button"
-                aria-pressed="true"
-              >
-                <span>考试安排</span>
-                <span class="calendar-sync-check" aria-hidden="true">✓</span>
-              </button>
-              <button
-                id="calendar-sync-tasks"
-                class="calendar-sync-chip is-selected"
-                type="button"
-                aria-pressed="true"
-              >
-                <span>待办 DDL</span>
-                <span class="calendar-sync-check" aria-hidden="true">✓</span>
-              </button>
-            </div>
-            <div class="calendar-sync-meta">
-              <div class="calendar-sync-meta-row">
-                <span>提醒提前量</span>
-                <strong id="calendar-sync-lead">课前 30 分钟 · 考前 30 分钟</strong>
-              </div>
-              <div class="calendar-sync-meta-row">
-                <span>目标日历</span>
-                <div class="calendar-sync-target-wrap">
-                  <strong id="calendar-sync-target">自动选择系统本地日历</strong>
-                  <button id="calendar-sync-switch" class="text-button calendar-sync-switch hidden" type="button">
-                    切换
+              <span class="mine-accordion-right">
+                <span id="theme-status" class="count-pill">跟随系统</span>
+                <svg class="mine-accordion-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </span>
+            </button>
+            <div id="mine-panel-theme" class="mine-accordion-body">
+              <div class="mine-accordion-body-inner">
+                <p id="theme-description" class="settings-copy">
+                  跟随系统时，App 会随 Android 的深浅色设置自动切换。
+                </p>
+                <div
+                  id="theme-control"
+                  class="segmented-control theme-segmented"
+                  role="group"
+                  aria-label="显示模式"
+                >
+                  <button class="segmented-option is-selected" data-theme-mode="system" type="button" aria-pressed="true">
+                    跟随系统
+                  </button>
+                  <button class="segmented-option" data-theme-mode="light" type="button" aria-pressed="false">
+                    浅色
+                  </button>
+                  <button class="segmented-option" data-theme-mode="dark" type="button" aria-pressed="false">
+                    深色
                   </button>
                 </div>
               </div>
-              <div class="calendar-sync-meta-row">
-                <span>同步状态</span>
-                <strong id="calendar-sync-status">尚未同步到系统日历</strong>
-              </div>
             </div>
-            <div id="calendar-dedup-row" class="calendar-dedup-row hidden">
-              <div class="calendar-dedup-copy">
-                <strong>避免重复弹窗</strong>
-                <span>已同步系统日历时，跳过 App 课前/考前/DDL 重复横幅（仍保留每日 18:00 明日课总结）。</span>
-              </div>
-              <button
-                id="calendar-dedup-toggle"
-                class="wizard-switch is-on"
-                type="button"
-                role="switch"
-                aria-checked="true"
-                aria-label="避免重复弹窗"
-              ></button>
-            </div>
-            <button id="calendar-sync-btn" class="primary-button" type="button">
-              一键同步到系统日历
-            </button>
-            <div class="calendar-sync-secondary-actions">
-              <button id="calendar-export-ics-btn" class="quiet-button" type="button">
-                导出带提醒 .ics
-              </button>
-              <button id="calendar-mode-wizard-btn" class="quiet-button" type="button">
-                智能推荐方式
-              </button>
-              <button id="calendar-clear-btn" class="danger-button hidden" type="button">
-                清除已同步日程
-              </button>
-            </div>
-            <p id="calendar-sync-error" class="inline-error" aria-live="polite"></p>
           </section>
 
-          <section class="settings-card focus-card">
-            <div class="settings-heading">
-              <div>
-                <p class="card-kicker">提醒与状态栏上岛</p>
-                <h3>后台推送与灵动岛配置</h3>
+          <!-- 主题卡 2：手表 / 手环消息转发 -->
+          <section class="settings-card compact-card mine-accordion" data-mine-accordion="wearable">
+            <button class="mine-accordion-trigger" type="button" aria-expanded="false" aria-controls="mine-panel-wearable">
+              <div class="mine-accordion-head-copy">
+                <p class="card-kicker">穿戴联动</p>
+                <h3>手环 / 手表消息转发</h3>
+                <p id="mine-wearable-summary" class="mine-accordion-summary">未开启 · 适配手环与运动健康类穿戴设备</p>
               </div>
-              <span id="focus-support" class="focus-state-pill" aria-live="polite">检测中</span>
-            </div>
-
-            <div class="perm-principle-note">
-              <strong>为什么 4 项都必开？</strong>
-              <span>本 App 为纯本地闹钟提醒（无云端推送服务器），需放行以下 4 项后，不打开 App、划掉后台或重启手机也能准时收到课前与考试提醒。</span>
-            </div>
-
-            <div class="perm-group-head">
-              <span class="perm-group-title">一、后台静默推送必开（4 项）</span>
-              <span id="focus-bg-progress" class="perm-group-progress">检测中…</span>
-            </div>
-            <div id="focus-bg-checklist" class="perm-checklist"></div>
-
-            <div class="perm-group-head">
-              <span id="focus-island-group-title" class="perm-group-title">二、开启状态栏实时通知 / 灵动岛</span>
-              <span id="focus-island-progress" class="perm-group-progress">检测中…</span>
-            </div>
-            <div id="focus-island-checklist" class="perm-checklist"></div>
-
-            <div id="focus-calendar-bridge" class="calendar-bridge-banner hidden">
-              <div class="calendar-bridge-copy">
-                <strong id="focus-calendar-bridge-title">系统日历曲线上岛推荐</strong>
-                <span id="focus-calendar-bridge-sub">当前机型限制第三方直接上岛，开启上方「同步到系统日历」即可借系统日历触发原子岛与锁屏提醒。</span>
-              </div>
-              <button id="focus-calendar-bridge-btn" class="perm-action-btn" type="button">去同步</button>
-            </div>
-
-            <div class="focus-test-panel">
-              <div class="focus-test-head">
-                <strong>三、发送测试提醒</strong>
-                <span id="focus-test-expect" class="perm-expect-badge">检测中</span>
-              </div>
-              <p class="focus-test-copy">
-                选择提醒场景后立即发送，实时验证顶部胶囊或高优先级横幅样式。
-              </p>
-              <div
-                id="focus-scene-control"
-                class="segmented-control focus-scene-segmented"
-                role="tablist"
-                aria-label="测试提醒场景"
-              >
-                <button
-                  class="segmented-option is-selected"
-                  data-focus-scene="course"
-                  type="button"
-                  role="tab"
-                  aria-selected="true"
-                >
-                  课前提醒
-                </button>
-                <button
-                  id="focus-exam-test"
-                  class="segmented-option"
-                  data-focus-scene="exam"
-                  type="button"
-                  role="tab"
-                  aria-selected="false"
-                >
-                  考试提醒
-                </button>
-                <button
-                  id="focus-course-day-test"
-                  class="segmented-option"
-                  data-focus-scene="tomorrow"
-                  type="button"
-                  role="tab"
-                  aria-selected="false"
-                >
-                  明日课程
-                </button>
-              </div>
-              <div class="focus-actions focus-actions-primary">
-                <button id="focus-test" class="primary-button" type="button">发送课前测试</button>
-                <button id="focus-cancel" class="secondary-button" type="button">收起</button>
-              </div>
-            </div>
-
-            <details class="focus-diagnostics">
-              <summary>
-                <span class="focus-diag-summary-left">
-                  <span class="focus-diag-dot" aria-hidden="true"></span>
-                  <span>开发者诊断与系统详情</span>
-                </span>
-                <svg class="focus-diag-chevron" viewBox="0 0 24 24" aria-hidden="true">
+              <span class="mine-accordion-right">
+                <span id="wearable-badge" class="count-pill">未开启</span>
+                <svg class="mine-accordion-chevron" viewBox="0 0 24 24" aria-hidden="true">
                   <path d="m6 9 6 6 6-6" />
                 </svg>
-              </summary>
-              <div class="focus-diag-body">
-                <div class="focus-diag-section">
-                  <p class="focus-diag-title">核心状态</p>
-                  <div class="focus-status-list focus-status-primary">
-                    <div><span>上岛能力</span><strong id="focus-island-feature">检测中…</strong></div>
-                    <div><span>通知权限</span><strong id="focus-permission">检测中…</strong></div>
-                    <div><span>下次提醒</span><strong id="focus-next">正在计算…</strong></div>
+              </span>
+            </button>
+            <div id="mine-panel-wearable" class="mine-accordion-body">
+              <div class="mine-accordion-body-inner">
+                <p class="settings-copy compact-copy">
+                  通过独立可划掉通道发送精简纯文本提醒，兼容小米/华为/荣耀/OPPO/vivo/三星运动健康及 Wear OS 等各类手环手表，避免被过滤为常驻状态栏通知。
+                </p>
+                <div class="mine-switch-row">
+                  <div>
+                    <strong class="mine-switch-title">开启手表 / 手环转发</strong>
+                    <span class="mine-switch-sub">手机灵动岛照常显示，手表同步震动弹窗</span>
+                  </div>
+                  <button
+                    id="wearable-toggle"
+                    class="wizard-switch"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    aria-label="开启手表或手环消息转发"
+                  ></button>
+                </div>
+                <div class="calendar-sync-options mine-chips-3" role="group" aria-label="转发提醒类型">
+                  <button id="wearable-opt-courses" class="calendar-sync-chip is-selected" type="button" aria-pressed="true">
+                    <span>上课提醒</span>
+                    <span class="calendar-sync-check" aria-hidden="true">✓</span>
+                  </button>
+                  <button id="wearable-opt-exams" class="calendar-sync-chip is-selected" type="button" aria-pressed="true">
+                    <span>考试提醒</span>
+                    <span class="calendar-sync-check" aria-hidden="true">✓</span>
+                  </button>
+                  <button id="wearable-opt-tasks" class="calendar-sync-chip is-selected" type="button" aria-pressed="true">
+                    <span>事项 DDL</span>
+                    <span class="calendar-sync-check" aria-hidden="true">✓</span>
+                  </button>
+                </div>
+                <div class="mine-sub-actions">
+                  <button id="wearable-test-btn" class="primary-button" type="button">立即推手表</button>
+                  <button id="wearable-delay-test-btn" class="quiet-button" type="button">5秒息屏测试</button>
+                </div>
+                <button id="wearable-guide-btn" class="quiet-button mine-guide-toggle-btn" type="button">查看配对说明</button>
+                <div id="wearable-guide-box" class="mine-guide-box hidden">
+                  <p><strong>手环 / 手表（小米、华为、荣耀、OPPO、vivo、三星等）：</strong>在对应运动健康或穿戴 App 的「消息通知」中勾选<strong>广工课表</strong>，点上方「立即推手表」确认手腕震动即可。</p>
+                  <p><strong>若系统互联屏蔽自装应用（如澎湃 OS 4 互联 Apple Watch）：</strong>可开启下方<strong>「同步到系统日历」</strong>，借系统自带日历把提醒推送到手表。</p>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 主题卡 3：上课自动静音 / 勿扰 -->
+          <section class="settings-card compact-card mine-accordion" data-mine-accordion="dnd">
+            <button class="mine-accordion-trigger" type="button" aria-expanded="false" aria-controls="mine-panel-dnd">
+              <div class="mine-accordion-head-copy">
+                <p class="card-kicker">课堂专注</p>
+                <h3>上课自动静音 / 勿扰</h3>
+                <p id="mine-dnd-summary" class="mine-accordion-summary">全局未开启 · 提醒消息提供「本节勿扰」按钮</p>
+              </div>
+              <span class="mine-accordion-right">
+                <span id="dnd-badge" class="count-pill">待授权</span>
+                <svg class="mine-accordion-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </span>
+            </button>
+            <div id="mine-panel-dnd" class="mine-accordion-body">
+              <div class="mine-accordion-body-inner">
+                <p class="settings-copy compact-copy">
+                  上课前自动开启手机勿扰，下课铃后自动恢复原状态。若课前你原本就开着勿扰，下课后不会误关。
+                </p>
+                <div id="dnd-perm-box" class="mine-perm-box">
+                  <span id="dnd-perm-text">需要授予「勿扰模式访问权限」才能自动切换</span>
+                  <button id="dnd-perm-btn" class="perm-action-btn" type="button">去授权</button>
+                </div>
+                <div class="mine-switch-row">
+                  <div>
+                    <strong class="mine-switch-title">上课期间自动勿扰</strong>
+                    <span id="dnd-switch-sub" class="mine-switch-sub">课前 1 分钟开启，下课自动恢复</span>
+                  </div>
+                  <button
+                    id="dnd-toggle"
+                    class="wizard-switch"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    aria-label="开启上课期间自动勿扰"
+                  ></button>
+                </div>
+                <div class="calendar-sync-options mine-chips-2" role="group" aria-label="自动勿扰选项">
+                  <button id="dnd-opt-exams" class="calendar-sync-chip is-selected" type="button" aria-pressed="true">
+                    <span>考试期间也勿扰</span>
+                    <span class="calendar-sync-check" aria-hidden="true">✓</span>
+                  </button>
+                  <button id="dnd-opt-lead5" class="calendar-sync-chip" type="button" aria-pressed="false">
+                    <span>提前 5 分钟开启</span>
+                    <span class="calendar-sync-check" aria-hidden="true">✓</span>
+                  </button>
+                </div>
+                <div id="dnd-single-tip" class="mine-guide-box">
+                  全局自动勿扰关闭时，每条上课提醒通知会附带「本节勿扰」按钮，点击后仅对本节课开启勿扰并在下课铃后自动恢复。
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 主题卡 3：系统日历联动 -->
+          <section id="calendar-sync-card" class="settings-card compact-card calendar-sync-card mine-accordion" data-mine-accordion="calendar">
+            <button class="mine-accordion-trigger" type="button" aria-expanded="false" aria-controls="mine-panel-calendar">
+              <div class="mine-accordion-head-copy">
+                <p id="calendar-sync-kicker" class="card-kicker">系统日历联动</p>
+                <h3>同步到系统日历</h3>
+                <p id="mine-calendar-summary" class="mine-accordion-summary">未同步 · 支持课程、考试与待办 DDL</p>
+              </div>
+              <span class="mine-accordion-right">
+                <span id="calendar-sync-pill" class="count-pill">未同步</span>
+                <svg class="mine-accordion-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </span>
+            </button>
+            <div id="mine-panel-calendar" class="mine-accordion-body">
+              <div class="mine-accordion-body-inner">
+                <p id="calendar-sync-copy" class="settings-copy">
+                  将剩余课程与考试写入手机自带日历。vivo / 华为 / 荣耀系统日历自带提醒白名单，到点可直接触发原子岛与锁屏日程；重复同步自动更新，不会改动你的私人日程。
+                </p>
+                <div class="calendar-sync-options" role="group" aria-label="同步内容">
+                  <button
+                    id="calendar-sync-courses"
+                    class="calendar-sync-chip is-selected"
+                    type="button"
+                    aria-pressed="true"
+                  >
+                    <span>剩余课程</span>
+                    <span class="calendar-sync-check" aria-hidden="true">✓</span>
+                  </button>
+                  <button
+                    id="calendar-sync-exams"
+                    class="calendar-sync-chip is-selected"
+                    type="button"
+                    aria-pressed="true"
+                  >
+                    <span>考试安排</span>
+                    <span class="calendar-sync-check" aria-hidden="true">✓</span>
+                  </button>
+                  <button
+                    id="calendar-sync-tasks"
+                    class="calendar-sync-chip is-selected"
+                    type="button"
+                    aria-pressed="true"
+                  >
+                    <span>待办 DDL</span>
+                    <span class="calendar-sync-check" aria-hidden="true">✓</span>
+                  </button>
+                </div>
+                <div class="calendar-sync-meta">
+                  <div class="calendar-sync-meta-row">
+                    <span>提醒提前量</span>
+                    <strong id="calendar-sync-lead">课前 30 分钟 · 考前 30 分钟</strong>
+                  </div>
+                  <div class="calendar-sync-meta-row">
+                    <span>目标日历</span>
+                    <div class="calendar-sync-target-wrap">
+                      <strong id="calendar-sync-target">自动选择系统本地日历</strong>
+                      <button id="calendar-sync-switch" class="text-button calendar-sync-switch hidden" type="button">
+                        切换
+                      </button>
+                    </div>
+                  </div>
+                  <div class="calendar-sync-meta-row">
+                    <span>同步状态</span>
+                    <strong id="calendar-sync-status">尚未同步到系统日历</strong>
                   </div>
                 </div>
-                <div class="focus-diag-section">
-                  <p class="focus-diag-title">运行状态诊断</p>
-                  <div class="focus-status-list">
-                    <div><span>系统与机型</span><strong id="focus-device">检测中…</strong></div>
-                    <div><span>当前模板</span><strong id="focus-template">检测中…</strong></div>
-                    <div><span>测试通知</span><strong id="focus-test-state">尚未测试</strong></div>
-                    <div><span>安装版本</span><strong id="focus-app-version">检测中…</strong></div>
-                    <div><span>系统通道</span><strong id="focus-protocol">检测中…</strong></div>
-                    <div><span>自定义视图权限</span><strong id="focus-custom-permission">检测中…</strong></div>
-                    <div><span>通知通道</span><strong id="focus-channel">正在读取…</strong></div>
-                    <div><span>精确提醒</span><strong id="focus-exact-alarm">正在读取…</strong></div>
-                    <div><span>后台电池</span><strong id="focus-battery">正在读取…</strong></div>
+                <div id="calendar-dedup-row" class="calendar-dedup-row hidden">
+                  <div class="calendar-dedup-copy">
+                    <strong>避免重复弹窗</strong>
+                    <span>已同步系统日历时，跳过 App 课前/考前/DDL 重复横幅（仍保留每日 18:00 明日课总结）。</span>
                   </div>
+                  <button
+                    id="calendar-dedup-toggle"
+                    class="wizard-switch is-on"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="避免重复弹窗"
+                  ></button>
                 </div>
-                <div class="focus-diag-section">
-                  <p class="focus-diag-title">系统权限直达</p>
-                  <div class="focus-background-actions">
-                    <button id="focus-background-settings" class="quiet-button" type="button">允许自启动</button>
-                    <button id="focus-exact-settings" class="quiet-button" type="button">允许精确提醒</button>
-                    <button id="focus-battery-settings" class="quiet-button" type="button">后台电池设置</button>
-                    <button id="focus-open-settings" class="quiet-button focus-settings-button" type="button">
-                      系统通知设置
+                <button id="calendar-sync-btn" class="primary-button" type="button">
+                  一键同步到系统日历
+                </button>
+                <div class="calendar-sync-secondary-actions">
+                  <button id="calendar-export-ics-btn" class="quiet-button" type="button">
+                    导出带提醒 .ics
+                  </button>
+                  <button id="calendar-mode-wizard-btn" class="quiet-button" type="button">
+                    智能推荐方式
+                  </button>
+                  <button id="calendar-clear-btn" class="danger-button hidden" type="button">
+                    清除已同步日程
+                  </button>
+                </div>
+                <p id="calendar-sync-error" class="inline-error" aria-live="polite"></p>
+              </div>
+            </div>
+          </section>
+
+          <!-- 主题卡 4：后台推送与灵动岛配置（保留原版全部内容） -->
+          <section class="settings-card focus-card mine-accordion" data-mine-accordion="focus">
+            <button class="mine-accordion-trigger" type="button" aria-expanded="false" aria-controls="mine-panel-focus">
+              <div class="mine-accordion-head-copy">
+                <p class="card-kicker">提醒与状态栏上岛</p>
+                <h3>后台推送与灵动岛配置</h3>
+                <p id="mine-focus-summary" class="mine-accordion-summary">点击查看 4 项后台必开权限与实时测试</p>
+              </div>
+              <span class="mine-accordion-right">
+                <span id="focus-support" class="focus-state-pill" aria-live="polite">检测中</span>
+                <svg class="mine-accordion-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </span>
+            </button>
+            <div id="mine-panel-focus" class="mine-accordion-body">
+              <div class="mine-accordion-body-inner">
+                <div class="perm-principle-note">
+                  <strong>为什么 4 项都必开？</strong>
+                  <span>本 App 为纯本地闹钟提醒（无云端推送服务器），需放行以下 4 项后，不打开 App、划掉后台或重启手机也能准时收到课前与考试提醒。</span>
+                </div>
+
+                <div class="perm-group-head">
+                  <span class="perm-group-title">一、后台静默推送必开（4 项）</span>
+                  <span id="focus-bg-progress" class="perm-group-progress">检测中…</span>
+                </div>
+                <div id="focus-bg-checklist" class="perm-checklist"></div>
+
+                <div class="perm-group-head">
+                  <span id="focus-island-group-title" class="perm-group-title">二、开启状态栏实时通知 / 灵动岛</span>
+                  <span id="focus-island-progress" class="perm-group-progress">检测中…</span>
+                </div>
+                <div id="focus-island-checklist" class="perm-checklist"></div>
+
+                <div id="focus-calendar-bridge" class="calendar-bridge-banner hidden">
+                  <div class="calendar-bridge-copy">
+                    <strong id="focus-calendar-bridge-title">系统日历曲线上岛推荐</strong>
+                    <span id="focus-calendar-bridge-sub">当前机型限制第三方直接上岛，开启上方「同步到系统日历」即可借系统日历触发原子岛与锁屏提醒。</span>
+                  </div>
+                  <button id="focus-calendar-bridge-btn" class="perm-action-btn" type="button">去同步</button>
+                </div>
+
+                <div class="focus-test-panel">
+                  <div class="focus-test-head">
+                    <strong>三、发送测试提醒</strong>
+                    <span id="focus-test-expect" class="perm-expect-badge">检测中</span>
+                  </div>
+                  <p class="focus-test-copy">
+                    选择提醒场景后立即发送，实时验证顶部胶囊或高优先级横幅样式。
+                  </p>
+                  <div
+                    id="focus-scene-control"
+                    class="segmented-control focus-scene-segmented"
+                    role="tablist"
+                    aria-label="测试提醒场景"
+                  >
+                    <button
+                      class="segmented-option is-selected"
+                      data-focus-scene="course"
+                      type="button"
+                      role="tab"
+                      aria-selected="true"
+                    >
+                      课前提醒
+                    </button>
+                    <button
+                      id="focus-exam-test"
+                      class="segmented-option"
+                      data-focus-scene="exam"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                    >
+                      考试提醒
+                    </button>
+                    <button
+                      id="focus-course-day-test"
+                      class="segmented-option"
+                      data-focus-scene="tomorrow"
+                      type="button"
+                      role="tab"
+                      aria-selected="false"
+                    >
+                      明日课程
                     </button>
                   </div>
+                  <div class="focus-actions focus-actions-primary">
+                    <button id="focus-test" class="primary-button" type="button">发送课前测试</button>
+                    <button id="focus-cancel" class="secondary-button" type="button">收起</button>
+                  </div>
                 </div>
-                <p id="focus-reminder-summary" class="settings-copy compact-copy">
-                  课前 30 分钟、考试前 30 分钟及每日 18:00 自动推送；修改提醒节奏请前往「自定义」。
-                </p>
-                <p id="focus-notice" class="settings-copy compact-copy"></p>
+
+                <details class="focus-diagnostics">
+                  <summary>
+                    <span class="focus-diag-summary-left">
+                      <span class="focus-diag-dot" aria-hidden="true"></span>
+                      <span>开发者诊断与系统详情</span>
+                    </span>
+                    <svg class="focus-diag-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </summary>
+                  <div class="focus-diag-body">
+                    <div class="focus-diag-section">
+                      <p class="focus-diag-title">核心状态</p>
+                      <div class="focus-status-list focus-status-primary">
+                        <div><span>上岛能力</span><strong id="focus-island-feature">检测中…</strong></div>
+                        <div><span>通知权限</span><strong id="focus-permission">检测中…</strong></div>
+                        <div><span>下次提醒</span><strong id="focus-next">正在计算…</strong></div>
+                      </div>
+                    </div>
+                    <div class="focus-diag-section">
+                      <p class="focus-diag-title">运行状态诊断</p>
+                      <div class="focus-status-list">
+                        <div><span>系统与机型</span><strong id="focus-device">检测中…</strong></div>
+                        <div><span>当前模板</span><strong id="focus-template">检测中…</strong></div>
+                        <div><span>测试通知</span><strong id="focus-test-state">尚未测试</strong></div>
+                        <div><span>安装版本</span><strong id="focus-app-version">检测中…</strong></div>
+                        <div><span>系统通道</span><strong id="focus-protocol">检测中…</strong></div>
+                        <div><span>自定义视图权限</span><strong id="focus-custom-permission">检测中…</strong></div>
+                        <div><span>通知通道</span><strong id="focus-channel">正在读取…</strong></div>
+                        <div><span>精确提醒</span><strong id="focus-exact-alarm">正在读取…</strong></div>
+                        <div><span>后台电池</span><strong id="focus-battery">正在读取…</strong></div>
+                      </div>
+                    </div>
+                    <div class="focus-diag-section">
+                      <p class="focus-diag-title">系统权限直达</p>
+                      <div class="focus-background-actions">
+                        <button id="focus-background-settings" class="quiet-button" type="button">允许自启动</button>
+                        <button id="focus-exact-settings" class="quiet-button" type="button">允许精确提醒</button>
+                        <button id="focus-battery-settings" class="quiet-button" type="button">后台电池设置</button>
+                        <button id="focus-open-settings" class="quiet-button focus-settings-button" type="button">
+                          系统通知设置
+                        </button>
+                      </div>
+                    </div>
+                    <p id="focus-reminder-summary" class="settings-copy compact-copy">
+                      课前 30 分钟、考试前 30 分钟及每日 18:00 自动推送；修改提醒节奏请前往「自定义」。
+                    </p>
+                    <p id="focus-notice" class="settings-copy compact-copy"></p>
+                  </div>
+                </details>
               </div>
-            </details>
+            </div>
+          </section>
+
+          <!-- 主题卡 5：本地数据、换机备份与隐私 -->
+          <section class="settings-card compact-card mine-accordion" data-mine-accordion="data">
+            <button class="mine-accordion-trigger" type="button" aria-expanded="false" aria-controls="mine-panel-data">
+              <div class="mine-accordion-head-copy">
+                <p class="card-kicker">数据、换机与隐私</p>
+                <h3>本地数据与备份恢复</h3>
+                <p id="mine-data-summary" class="mine-accordion-summary">数据仅存本机 · 支持一键导出与换机恢复</p>
+              </div>
+              <span class="mine-accordion-right">
+                <svg class="mine-accordion-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </span>
+            </button>
+            <div id="mine-panel-data" class="mine-accordion-body">
+              <div class="mine-accordion-body-inner">
+                <p id="last-sync" class="settings-copy">尚未同步课表。</p>
+                <p class="settings-copy compact-copy">
+                  课表、考试与成绩保存在本机。导出备份将直接保存到手机「Download」目录（含全部课表、考试、DDL、成绩与偏好设置，<strong>绝不含账号密码或登录 Cookie</strong>）。
+                </p>
+                <div id="backup-auto-banner" class="backup-auto-banner hidden" aria-live="polite">
+                  <span id="backup-auto-banner-text"></span>
+                  <button id="backup-auto-banner-btn" class="backup-auto-btn" type="button">立即恢复</button>
+                </div>
+                <div class="mine-backup-stats">
+                  <div class="mine-stat-tile">
+                    <strong id="backup-stat-courses">0 门</strong>
+                    <span>全部课程</span>
+                  </div>
+                  <div class="mine-stat-tile">
+                    <strong id="backup-stat-tasks">0 项</strong>
+                    <span>考试与 DDL</span>
+                  </div>
+                  <div class="mine-stat-tile">
+                    <strong id="backup-stat-exams">0 门</strong>
+                    <span>成绩记录</span>
+                  </div>
+                </div>
+                <div class="mine-sub-actions">
+                  <button id="backup-export-btn" class="primary-button" type="button">导出备份 (.json)</button>
+                  <button id="backup-import-btn" class="quiet-button" type="button">导入恢复</button>
+                </div>
+                <div class="mine-sub-actions">
+                  <button id="about-btn" class="quiet-button" type="button">隐私说明</button>
+                  <button id="clear-data" class="danger-button" type="button">清除本地数据</button>
+                </div>
+              </div>
+            </div>
           </section>
         </section>
       </main>
@@ -890,6 +1190,24 @@
             <dd id="course-content"></dd>
           </div>
         </dl>
+        <div class="course-note-box">
+          <div class="course-note-head">
+            <span>个人备注（仅存本机 · 按课程名共享）</span>
+            <span id="course-note-status" class="course-note-status"></span>
+          </div>
+          <textarea
+            id="course-note-input"
+            class="task-parse-textarea course-note-textarea"
+            rows="2"
+            maxlength="400"
+            placeholder="记录老师群号、平时分占比、作业要求等（自动保存）"
+          ></textarea>
+          <div id="course-note-templates" class="course-note-templates">
+            <button class="grade-preset-chip" type="button" data-note-tpl="平时 % + 期末 %；">+ 平时分占比</button>
+            <button class="grade-preset-chip" type="button" data-note-tpl="课程群号：；">+ 课程群号</button>
+            <button class="grade-preset-chip" type="button" data-note-tpl="点名/考核要求：；">+ 考核要求</button>
+          </div>
+        </div>
         <button id="delete-course-occurrence" class="danger-button hidden" type="button">
           删除本次课程
         </button>
@@ -904,7 +1222,7 @@
         </button>
         <p class="card-kicker">单次课程 / 每周重复</p>
         <h2 id="custom-course-title">添加自定义课程</h2>
-        <div class="form-grid">
+        <div class="room-picker-grid">
           <label class="field wide">
             <span>课程名称</span>
             <input id="custom-course-name" name="name" maxlength="60" required placeholder="例如：调课 · 数字图像处理" />
@@ -1033,7 +1351,7 @@
         </button>
         <p class="card-kicker">自行导入</p>
         <h2 id="exam-dialog-title">添加考试</h2>
-        <div class="form-grid">
+        <div class="room-picker-grid">
           <label class="field wide">
             <span>考试科目</span>
             <input id="exam-course" name="course" maxlength="60" required placeholder="例如：数字图像处理" />
@@ -1163,7 +1481,7 @@
             </button>
           </div>
           <div class="field wide">
-            <span>灵动岛提醒节点（09:00 静默上岛，当天另含截止前 2h）</span>
+            <span>灵动岛提醒（09:00 静默上岛，当天含截止前 2h）</span>
             <div id="task-milestone-chips" class="task-milestone-chips">
               <button type="button" class="task-milestone-chip active" data-milestone="7d" aria-pressed="true">7天前</button>
               <button type="button" class="task-milestone-chip active" data-milestone="3d" aria-pressed="true">3天前</button>
@@ -1675,6 +1993,438 @@
       </div>
     </div>
 
+    <div
+      id="backup-import-dialog"
+      class="dialog-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="backup-import-dialog-title"
+    >
+      <div class="dialog backup-import-dialog">
+        <div class="dialog-head">
+          <div>
+            <p class="card-kicker">换机与备份恢复</p>
+            <h2 id="backup-import-dialog-title">选择备份恢复来源</h2>
+          </div>
+          <button id="close-backup-import-dialog" class="dialog-close" type="button" aria-label="关闭备份确认弹窗">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 6 18 18M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+
+        <div id="backup-sources-panel" class="backup-sources-panel">
+          <div id="backup-source-clip" class="backup-source-card is-highlight hidden"></div>
+          <div id="backup-source-downloads" class="backup-downloads-list"></div>
+          <div class="backup-manual-box">
+            <strong class="backup-manual-title">手动粘贴备份文本（剪贴板受限时使用）</strong>
+            <textarea
+              id="backup-manual-text"
+              class="task-parse-textarea"
+              rows="2"
+              placeholder='粘贴 {"app":"gdut-schedule",...} 备份内容'
+            ></textarea>
+            <div class="backup-manual-actions">
+              <button id="backup-source-pick-file" class="quiet-button" type="button">从文件管理器选择 (.json)</button>
+              <button id="backup-manual-parse-btn" class="primary-button" type="button">识别文本</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="backup-confirm-panel" class="hidden">
+          <p id="backup-import-meta" class="settings-copy compact-copy"></p>
+          <div id="backup-import-summary" class="backup-import-summary"></div>
+          <div class="confirm-actions">
+            <button id="backup-import-cancel" class="quiet-button" type="button">取消</button>
+            <button id="backup-import-confirm" class="primary-button" type="button">确认恢复</button>
+          </div>
+          <button id="backup-import-pick-file" class="text-button hidden" type="button">改从文件选择 (.json)</button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="grade-calc-dialog"
+      class="dialog-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="grade-calc-title"
+    >
+      <div class="dialog grade-calc-dialog">
+        <div class="grade-calc-head-actions">
+          <button id="grade-calc-reset" class="quiet-button grade-calc-reset-btn" type="button">重置</button>
+          <button id="close-grade-calc" class="dialog-close" type="button" aria-label="关闭算保底与冲绩点">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <p class="card-kicker">广工 5.0 绩点制 · 纯本机测算</p>
+        <h2 id="grade-calc-title" tabindex="-1">算保底与冲绩点</h2>
+        <div id="grade-calc-tabs" class="grade-calc-tabs" role="tablist" aria-label="测算模式">
+          <button class="grade-calc-tab is-active" data-calc-tab="final" type="button" role="tab" aria-selected="true">期末保底</button>
+          <button class="grade-calc-tab" data-calc-tab="gpa" type="button" role="tab" aria-selected="false">冲总绩点</button>
+          <button class="grade-calc-tab" data-calc-tab="sim" type="button" role="tab" aria-selected="false">估分试算</button>
+        </div>
+
+        <div id="grade-calc-panel-final">
+          <div id="calc-final-result" class="grade-calc-result"></div>
+          <div class="grade-calc-grid">
+            <label class="field">
+              <span>平时成绩（百分制）</span>
+              <input id="calc-usual-score" type="number" min="0" max="100" value="88" />
+            </label>
+            <label class="field">
+              <span>平时占比（%）</span>
+              <input id="calc-usual-ratio" type="number" min="5" max="95" value="40" />
+            </label>
+          </div>
+          <div id="calc-ratio-presets" class="grade-calc-presets" role="group" aria-label="常用平时占比">
+            <button class="grade-preset-chip" data-ratio="30" type="button">平时 30%</button>
+            <button class="grade-preset-chip is-active" data-ratio="40" type="button">平时 40%</button>
+            <button class="grade-preset-chip" data-ratio="50" type="button">平时 50%</button>
+          </div>
+          <label class="field grade-calc-single-field">
+            <span>想拿到的总评分数</span>
+            <input id="calc-target-score" type="number" min="0" max="100" value="85" />
+          </label>
+          <div id="calc-target-presets" class="grade-calc-presets" role="group" aria-label="常用目标总评">
+            <button class="grade-preset-chip" data-target="60" type="button">60 及格</button>
+            <button class="grade-preset-chip" data-target="75" type="button">75 良好</button>
+            <button class="grade-preset-chip is-active" data-target="85" type="button">85 (3.5)</button>
+            <button class="grade-preset-chip" data-target="90" type="button">90 (4.0)</button>
+            <button class="grade-preset-chip" data-target="95" type="button">95 (4.5)</button>
+          </div>
+        </div>
+
+        <div id="grade-calc-panel-gpa" class="hidden">
+          <div id="calc-gpa-result" class="grade-calc-result"></div>
+          <div class="grade-calc-base-strip">
+            <span>当前基准：<strong id="calc-base-summary">已修 0 学分 · 0.000</strong></span>
+            <button id="calc-base-edit-btn" class="text-button" type="button">修改</button>
+          </div>
+          <div id="calc-base-edit-grid" class="grade-calc-grid hidden">
+            <label class="field">
+              <span>已修参与绩点学分</span>
+              <input id="calc-cur-credits" type="number" step="0.5" min="0" value="0" />
+            </label>
+            <label class="field">
+              <span>当前累计 GPA</span>
+              <input id="calc-cur-gpa" type="number" step="0.001" min="0" max="5" value="0" />
+            </label>
+          </div>
+          <div class="grade-calc-grid">
+            <label class="field">
+              <span>这学期新修学分</span>
+              <input id="calc-next-credits" type="number" step="0.5" min="0.5" value="20" />
+            </label>
+            <label class="field">
+              <span>想冲到的总绩点</span>
+              <input id="calc-target-gpa" type="number" step="0.01" min="0" max="5" value="3.90" />
+            </label>
+          </div>
+          <div id="calc-gpa-presets" class="grade-calc-presets" role="group" aria-label="常用目标总绩点">
+            <button class="grade-preset-chip" data-gdelta="0.05" type="button">+0.05</button>
+            <button class="grade-preset-chip" data-gdelta="0.10" type="button">+0.10</button>
+            <button class="grade-preset-chip" data-gabs="3.50" type="button">冲 3.50</button>
+            <button class="grade-preset-chip" data-gabs="3.80" type="button">冲 3.80</button>
+            <button class="grade-preset-chip" data-gabs="4.00" type="button">冲 4.00</button>
+          </div>
+        </div>
+
+        <div id="grade-calc-panel-sim" class="hidden">
+          <div class="grade-sim-hero">
+            <div>
+              <p class="card-kicker">计入预估课程后的总绩点</p>
+              <div class="grade-sim-hero-nums">
+                <span id="calc-sim-before">0.000 →</span>
+                <strong id="calc-sim-after">0.000</strong>
+              </div>
+            </div>
+            <span id="calc-sim-delta" class="grade-sim-delta-pill">+0.000</span>
+          </div>
+          <p class="grade-sim-help">填写未出分课程的学分与预估分（百分制），实时模拟新总绩点：</p>
+          <div class="grade-sim-cols-head" aria-hidden="true">
+            <span>课程名称</span>
+            <span>学分</span>
+            <span>预估分</span>
+            <span></span>
+          </div>
+          <div id="calc-sim-rows" class="grade-sim-rows"></div>
+          <button id="calc-sim-add-btn" class="grade-sim-add-btn" type="button">+ 添加一门待出分课程</button>
+          <p id="calc-sim-note" class="grade-sim-note"></p>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="task-parse-dialog"
+      class="dialog-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="task-parse-title"
+    >
+      <div class="dialog task-parse-dialog">
+        <button id="close-task-parse" class="dialog-close" type="button" aria-label="关闭通知识别弹窗">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
+        <p class="card-kicker">纯本机识别 · 零联网</p>
+        <h2 id="task-parse-title" tabindex="-1">粘贴作业通知识别 DDL</h2>
+        <div class="task-parse-head-row">
+          <span class="settings-copy compact-copy">粘贴班级群或学习通通知，自动提取截止日期并匹配课表课程：</span>
+          <button id="task-parse-paste-btn" class="quiet-button task-parse-paste-btn" type="button">粘贴剪贴板</button>
+        </div>
+        <textarea
+          id="task-parse-input"
+          class="task-parse-textarea"
+          rows="3"
+          placeholder="例如：各位同学，数字图像处理实验二报告请于本周五晚上23:59前提交至学习通。"
+        ></textarea>
+        <p id="task-parse-hint" class="task-parse-hint hidden" aria-live="polite"></p>
+        <div class="task-parse-preview-box">
+          <label class="field">
+            <span>事项名称</span>
+            <input id="parse-ddl-title" type="text" placeholder="自动识别或手动微调" />
+          </label>
+          <div class="grade-calc-grid">
+            <label class="field">
+              <span>关联课程</span>
+              <input id="parse-ddl-course" type="text" placeholder="自动匹配课表" />
+            </label>
+            <div class="field">
+              <span>截止日期</span>
+              <input id="parse-ddl-date" type="hidden" />
+              <button
+                class="picker-trigger"
+                type="button"
+                data-picker-target="parse-ddl-date"
+                data-picker-kind="date"
+                data-picker-title="选择截止日期"
+                data-picker-kicker="通知识别 DDL"
+                aria-haspopup="dialog"
+              >
+                <span class="picker-trigger-value">选择日期</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+              </button>
+            </div>
+          </div>
+          <div class="grade-calc-grid">
+            <div class="field">
+              <span>截止时间</span>
+              <input id="parse-ddl-time" type="hidden" value="23:59" />
+              <button
+                class="picker-trigger"
+                type="button"
+                data-picker-target="parse-ddl-time"
+                data-picker-kind="time"
+                data-picker-title="选择截止时间"
+                data-picker-kicker="通知识别 DDL"
+                data-default-time="23:59"
+                aria-haspopup="dialog"
+              >
+                <span class="picker-trigger-value">23:59</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+              </button>
+            </div>
+            <label class="field">
+              <span>备注摘要</span>
+              <input id="parse-ddl-note" type="text" placeholder="可选：自行填写备注" />
+            </label>
+          </div>
+        </div>
+        <p id="task-parse-error" class="inline-error" aria-live="polite"></p>
+        <div class="dialog-action-row">
+          <button id="task-parse-cancel" class="quiet-button" type="button">取消</button>
+          <button id="task-parse-confirm" class="primary-button" type="button">确认生成 DDL</button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="partner-share-dialog"
+      class="dialog-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="partner-share-title"
+    >
+      <div class="dialog partner-share-dialog">
+        <button id="close-partner-share" class="dialog-close" type="button" aria-label="关闭好友课表弹窗">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
+        <p class="card-kicker">课表分享码 · 仅支持导入 1 位，重新导入将自动替换</p>
+        <h2 id="partner-share-title" tabindex="-1">好友 / TA 课表与考试</h2>
+
+        <div class="partner-dialog-section">
+          <h4>一、生成我的分享密钥</h4>
+          <div class="partner-scope-row" role="group" aria-label="选择分享范围">
+            <button id="partner-share-courses" class="partner-scope-chip is-on" type="button" aria-pressed="true">
+              <span>分享课表</span>
+              <span class="partner-scope-check" aria-hidden="true">✓</span>
+            </button>
+            <button id="partner-share-exams" class="partner-scope-chip is-on" type="button" aria-pressed="true">
+              <span>分享考试</span>
+              <span class="partner-scope-check" aria-hidden="true">✓</span>
+            </button>
+          </div>
+          <label class="partner-privacy-row">
+            <input id="partner-privacy-toggle" type="checkbox" checked />
+            <span>隐私模式（隐藏课程名、教室与考场地点）</span>
+          </label>
+          <button id="partner-copy-code-btn" class="quiet-button partner-copy-btn" type="button">
+            生成并复制分享码
+          </button>
+        </div>
+
+        <div class="partner-dialog-section">
+          <h4>二、导入对方的分享码</h4>
+          <label class="field">
+            <span>称呼</span>
+            <input id="partner-name-input" type="text" value="TA" maxlength="12" placeholder="好友 / 室友 / TA" />
+          </label>
+          <div class="field">
+            <span>标记颜色</span>
+            <div id="partner-color-swatches" class="partner-color-swatches" role="radiogroup" aria-label="选择标记颜色">
+              <button class="partner-swatch is-selected" data-partner-swatch="rose" type="button" role="radio" aria-checked="true" aria-label="玫粉">✓</button>
+              <button class="partner-swatch" data-partner-swatch="teal" type="button" role="radio" aria-checked="false" aria-label="青绿"></button>
+              <button class="partner-swatch" data-partner-swatch="purple" type="button" role="radio" aria-checked="false" aria-label="晴紫"></button>
+              <button class="partner-swatch" data-partner-swatch="orange" type="button" role="radio" aria-checked="false" aria-label="暖橙"></button>
+              <button class="partner-swatch" data-partner-swatch="sky" type="button" role="radio" aria-checked="false" aria-label="天青"></button>
+              <button class="partner-swatch" data-partner-swatch="indigo" type="button" role="radio" aria-checked="false" aria-label="靛蓝"></button>
+            </div>
+          </div>
+          <div class="task-parse-head-row">
+            <span class="settings-copy compact-copy">粘贴分享码</span>
+            <button id="partner-paste-code-btn" class="quiet-button task-parse-paste-btn" type="button">粘贴剪贴板</button>
+          </div>
+          <textarea
+            id="partner-code-input"
+            class="task-parse-textarea"
+            rows="2"
+            placeholder="粘贴对方发来的 G3-... 课表分享码"
+          ></textarea>
+          <p id="partner-import-error" class="inline-error" aria-live="polite"></p>
+          <div class="dialog-action-row">
+            <button id="partner-remove-btn" class="danger-button hidden" type="button">移除当前导入</button>
+            <button id="partner-import-btn" class="primary-button" type="button">导入并开启对比</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="room-query-dialog"
+      class="dialog-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="room-query-title"
+    >
+      <div class="dialog room-query-dialog">
+        <button id="close-room-query" class="dialog-close" type="button" aria-label="关闭空教室查询">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
+        <p class="card-kicker">基于全校课表反推 · 需教务登录态</p>
+        <h2 id="room-query-title" tabindex="-1">空教室查询</h2>
+
+        <div class="room-picker-grid">
+          <div class="field">
+            <span>校区</span>
+            <input id="room-campus-input" type="hidden" value="1" />
+            <button
+              class="picker-trigger"
+              type="button"
+              data-picker-target="room-campus-input"
+              data-picker-kind="choice"
+              data-picker-source="campuses"
+              data-picker-title="选择校区"
+              data-picker-kicker="空教室查询"
+              aria-haspopup="dialog"
+            >
+              <span class="picker-trigger-value">1-大学城校区</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+            </button>
+          </div>
+          <div class="field">
+            <span>教学楼</span>
+            <input id="room-building-input" type="hidden" value="0003" />
+            <button
+              class="picker-trigger"
+              type="button"
+              data-picker-target="room-building-input"
+              data-picker-kind="choice"
+              data-picker-source="buildings"
+              data-picker-title="选择教学楼"
+              data-picker-kicker="空教室查询"
+              aria-haspopup="dialog"
+            >
+              <span class="picker-trigger-value">教学二号楼 (城)</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+            </button>
+          </div>
+          <div class="field">
+            <span>周次</span>
+            <input id="room-week-input" type="hidden" value="1" />
+            <button
+              class="picker-trigger"
+              type="button"
+              data-picker-target="room-week-input"
+              data-picker-kind="choice"
+              data-picker-source="weeks"
+              data-picker-title="选择周次"
+              data-picker-kicker="空教室查询"
+              aria-haspopup="dialog"
+            >
+              <span class="picker-trigger-value">第 1 周</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+            </button>
+          </div>
+          <div class="field">
+            <span>星期</span>
+            <input id="room-weekday-input" type="hidden" value="1" />
+            <button
+              class="picker-trigger"
+              type="button"
+              data-picker-target="room-weekday-input"
+              data-picker-kind="choice"
+              data-picker-source="weekdays"
+              data-picker-title="选择星期"
+              data-picker-kicker="空教室查询"
+              aria-haspopup="dialog"
+            >
+              <span class="picker-trigger-value">周一</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="room-filter-row">
+          <label class="room-filter-shell">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+            <input id="room-filter-input" class="room-filter-input" type="search" placeholder="筛选楼层/教室号（如 3、420）" autocomplete="off" />
+          </label>
+          <button id="room-query-refresh" class="primary-button room-query-go-btn" type="button">查询</button>
+        </div>
+
+        <div class="room-period-head">
+          <span>自习节次（可多选，绿块表示空闲）：</span>
+          <button id="room-only-free-btn" class="grade-mini-tab is-active" type="button" aria-pressed="true">仅看空闲</button>
+        </div>
+        <div id="room-period-strip" class="room-period-strip" role="group" aria-label="选择自习节次">
+          <button class="room-period-pill" data-room-slot="1-2" type="button" aria-pressed="false">1-2</button>
+          <button class="room-period-pill is-on" data-room-slot="3-4" type="button" aria-pressed="true">3-4</button>
+          <button class="room-period-pill" data-room-slot="5" type="button" aria-pressed="false">5</button>
+          <button class="room-period-pill" data-room-slot="6-7" type="button" aria-pressed="false">6-7</button>
+          <button class="room-period-pill" data-room-slot="8-9" type="button" aria-pressed="false">8-9</button>
+          <button class="room-period-pill" data-room-slot="10-12" type="button" aria-pressed="false">10-12</button>
+        </div>
+
+        <p id="room-query-status" class="settings-copy compact-copy">选择校区与教学楼后点击「查询」。</p>
+        <div id="room-query-list" class="room-query-list" aria-live="polite"></div>
+        <p class="room-query-footnote">说明：数据由教务「全校课表」排课反推（不含临时考试、讲座或学院私借，到教室请以现场为准）。</p>
+      </div>
+    </div>
+
+    <input id="backup-file-input" class="hidden" type="file" accept="application/json,.json" />
     <div id="toast" class="toast hidden" role="status"></div>
     <!-- BUILD_BUNDLE -->
     <script type="module" src="./src/app.js"></script>

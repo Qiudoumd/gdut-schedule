@@ -54,7 +54,11 @@ body {
 .app-background {
   position: fixed;
   z-index: 0;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100vh;
+  height: 100lvh;
   overflow: hidden;
   pointer-events: none;
   opacity: 0;

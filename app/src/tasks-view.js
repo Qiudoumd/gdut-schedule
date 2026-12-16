@@ -9,6 +9,7 @@ import {
 import { setPickerInputValue } from "./picker.js";
 import { examCountdown } from "./exams.js";
 import { escapeHtml, localDateKey, parseDateKey } from "./schedule.js";
+import { parseHomeworkNotice } from "./social-ddl.js";
 import {
   TASKS_STORAGE_KEY,
   TASK_MILESTONES,
@@ -98,6 +99,7 @@ export function switchScheduleSubTab(tab) {
   elements.examAdd?.classList.toggle("hidden", isTasks);
   elements.examRefresh?.classList.toggle("hidden", isTasks);
   elements.taskAdd?.classList.toggle("hidden", !isTasks);
+  elements.taskParseBtn?.classList.toggle("hidden", !isTasks);
   if (elements.scheduleHeroTitle) {
     elements.scheduleHeroTitle.textContent = isTasks ? "事项 DDL" : "考试安排";
   }
@@ -417,4 +419,127 @@ export function handleTaskListClick(event) {
   } else if (action === "delete") {
     deleteTask(taskId);
   }
+}
+
+let parseDialogBound = false;
+
+function resetTaskParseDialog() {
+  if (elements.taskParseInput) elements.taskParseInput.value = "";
+  if (elements.parseDdlTitle) elements.parseDdlTitle.value = "";
+  if (elements.parseDdlCourse) elements.parseDdlCourse.value = "";
+  if (elements.parseDdlNote) elements.parseDdlNote.value = "";
+  if (elements.taskParseError) elements.taskParseError.textContent = "";
+  if (elements.taskParseHint) {
+    elements.taskParseHint.textContent = "";
+    elements.taskParseHint.classList.add("hidden");
+  }
+  const tomorrowKey = localDateKey(new Date(Date.now() + 86_400_000));
+  if (elements.parseDdlDate) setPickerInputValue(elements.parseDdlDate, tomorrowKey, { dispatch: false });
+  if (elements.parseDdlTime) setPickerInputValue(elements.parseDdlTime, "23:59", { dispatch: false });
+}
+
+function refreshParsedNoticePreview() {
+  const raw = elements.taskParseInput?.value || "";
+  if (!raw.trim()) {
+    if (elements.parseDdlTitle) elements.parseDdlTitle.value = "";
+    if (elements.parseDdlCourse) elements.parseDdlCourse.value = "";
+    if (elements.parseDdlNote) elements.parseDdlNote.value = "";
+    if (elements.taskParseHint) {
+      elements.taskParseHint.textContent = "";
+      elements.taskParseHint.classList.add("hidden");
+    }
+    const tomorrowKey = localDateKey(new Date(Date.now() + 86_400_000));
+    if (elements.parseDdlDate) setPickerInputValue(elements.parseDdlDate, tomorrowKey, { dispatch: false });
+    if (elements.parseDdlTime) setPickerInputValue(elements.parseDdlTime, "23:59", { dispatch: false });
+    return;
+  }
+  const courseNames = [
+    ...new Set((state.courses || []).map((c) => c?.name).filter(Boolean)),
+  ];
+  const parsed = parseHomeworkNotice(raw, courseNames, new Date());
+  if (elements.parseDdlTitle) elements.parseDdlTitle.value = parsed.title;
+  if (elements.parseDdlCourse) elements.parseDdlCourse.value = parsed.course;
+  if (elements.parseDdlDate) setPickerInputValue(elements.parseDdlDate, parsed.dueDate, { dispatch: false });
+  if (elements.parseDdlTime) setPickerInputValue(elements.parseDdlTime, parsed.dueTime, { dispatch: false });
+  if (elements.taskParseHint) {
+    elements.taskParseHint.textContent = parsed.dateHint || "";
+    elements.taskParseHint.classList.toggle("hidden", !parsed.dateHint);
+  }
+}
+
+export function initTaskParseFeatures() {
+  if (parseDialogBound) return;
+  parseDialogBound = true;
+  appActions.resetTaskParseDialog = resetTaskParseDialog;
+
+  elements.taskParseBtn?.addEventListener("click", () => {
+    resetTaskParseDialog();
+    openDialog(elements.taskParseDialog);
+  });
+
+  const closeParse = () => {
+    closeDialog(elements.taskParseDialog);
+    resetTaskParseDialog();
+  };
+  elements.closeTaskParse?.addEventListener("click", closeParse);
+  elements.taskParseCancel?.addEventListener("click", closeParse);
+  elements.taskParseDialog?.addEventListener("click", (event) => {
+    if (event.target === elements.taskParseDialog) closeParse();
+  });
+
+  elements.taskParseInput?.addEventListener("input", refreshParsedNoticePreview);
+
+  elements.taskParsePasteBtn?.addEventListener("click", async () => {
+    let text = window.GDUTSchedule?.readClipboardText?.() || "";
+    if (!text && navigator.clipboard?.readText) {
+      try {
+        text = await navigator.clipboard.readText();
+      } catch {
+        text = "";
+      }
+    }
+    if (!text) {
+      toast("剪贴板为空，请直接在下方输入或粘贴通知文本");
+      return;
+    }
+    if (elements.taskParseInput) {
+      elements.taskParseInput.value = text;
+      refreshParsedNoticePreview();
+    }
+  });
+
+  elements.taskParseConfirm?.addEventListener("click", () => {
+    const title = elements.parseDdlTitle?.value.trim() || "";
+    const dueDate = elements.parseDdlDate?.value || "";
+    const dueTime = elements.parseDdlTime?.value || "23:59";
+    if (!title || !parseDateKey(dueDate)) {
+      if (elements.taskParseError) {
+        elements.taskParseError.textContent = "请填写事项名称与有效截止日期。";
+      }
+      return;
+    }
+    ensureTasksLoaded();
+    const record = {
+      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      title,
+      course: elements.parseDdlCourse?.value.trim() || "",
+      dueDate,
+      dueTime,
+      note: elements.parseDdlNote?.value.trim() || "",
+      milestones: [...TASK_MILESTONES],
+      done: false,
+      doneAt: null,
+      pinnedToIsland: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    state.tasks = normalizeTasks([record, ...(state.tasks || [])]);
+    saveTasksToStorage(state.tasks);
+    appActions.syncFocusSchedule();
+    appActions.syncWidgetSnapshot?.();
+    appActions.render();
+    renderTasks();
+    closeParse();
+    toast("已识别并生成事项 DDL");
+  });
 }

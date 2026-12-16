@@ -79,6 +79,9 @@ public final class FocusScheduler {
             .apply();
         scheduleAll(context, events, previousSlots);
         scheduleNextMidnightWidgetRefresh(context);
+        try {
+            AutoDndHelper.restore(context);
+        } catch (Exception ignored) {}
     }
 
     static synchronized void restore(Context context) {
@@ -107,6 +110,9 @@ public final class FocusScheduler {
             .apply();
         scheduleAll(context, events, previousSlots);
         scheduleNextMidnightWidgetRefresh(context);
+        try {
+            AutoDndHelper.restore(context);
+        } catch (Exception ignored) {}
     }
 
     static synchronized void restoreIfDue(Context context, long minimumIntervalMs) {
@@ -433,6 +439,10 @@ public final class FocusScheduler {
         } else if (FocusNotificationDispatcher.isOppoFamily()) {
             String[][] oppoTargets = {
                 {
+                    "com.oplus.safecenter",
+                    "com.oplus.safecenter.startupapp.StartupAppListActivity",
+                },
+                {
                     "com.coloros.safecenter",
                     "com.coloros.safecenter.permission.startup.StartupAppListActivity",
                 },
@@ -489,6 +499,36 @@ public final class FocusScheduler {
                 if (tryStartComponent(context, target[0], target[1])) return true;
             }
         } else {
+            String mfg = (Build.MANUFACTURER + " " + Build.BRAND).toLowerCase(java.util.Locale.ROOT);
+            if (mfg.contains("samsung")) {
+                String[][] samsungTargets = {
+                    {
+                        "com.samsung.android.lool",
+                        "com.samsung.android.sm.battery.ui.BatteryActivity",
+                    },
+                    {
+                        "com.samsung.android.sm",
+                        "com.samsung.android.sm.battery.ui.BatteryActivity",
+                    },
+                };
+                for (String[] target : samsungTargets) {
+                    if (tryStartComponent(context, target[0], target[1])) return true;
+                }
+            } else if (mfg.contains("meizu")) {
+                String[][] meizuTargets = {
+                    {
+                        "com.meizu.safe",
+                        "com.meizu.safe.permission.SmartBGActivity",
+                    },
+                    {
+                        "com.meizu.safe",
+                        "com.meizu.safe.security.HomeActivity",
+                    },
+                };
+                for (String[] target : meizuTargets) {
+                    if (tryStartComponent(context, target[0], target[1])) return true;
+                }
+            }
             if (tryStartComponent(
                     context,
                     "com.miui.securitycenter",

@@ -77,6 +77,7 @@ public final class CourseFocusNotification {
                 .setContentTitle(displayTitle)
                 .setContentText(styledDetail)
                 .setStyle(new Notification.BigTextStyle().bigText(styledDetail));
+            CourseReminderReceiver.attachCourseDndAction(builder, context, event, notificationId);
             if (Build.VERSION.SDK_INT >= 36) {
                 builder.setShortCriticalText(chipText(course, timeLabel));
             }
@@ -208,7 +209,9 @@ public final class CourseFocusNotification {
             event.put("room", "教2-527");
             event.put("timeLabel", "08:30-10:05");
             event.put("content", "08:30-10:05 · 教2-527 · 数字图像处理");
-            event.put("startAt", now + 12L * 60L * 1000L);
+            long startAt = now + 12L * 60L * 1000L;
+            event.put("startAt", startAt);
+            event.put("endAt", startAt + 95L * 60L * 1000L);
         } catch (Exception ignored) {}
         return showCourse(context, event, notificationId);
     }

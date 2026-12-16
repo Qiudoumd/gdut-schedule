@@ -21,6 +21,7 @@ import { setPickerInputValue, syncAllPickerTriggers } from "./picker.js";
 
 let endedExamsExpanded = false;
 let endedToggleBound = false;
+let partnerExamControlsBound = false;
 
 export function examDateMarkup(exam, countdownLabel = "") {
   const relHtml = countdownLabel
@@ -43,6 +44,8 @@ export function examCardMarkup(exam, index, expandedExamIds) {
   const expanded = expandedExamIds.has(exam.id);
   const place = [exam.campus, exam.location].filter(Boolean).join(" · ") || "地点待定";
   const custom = exam.source === "custom";
+  const partner = exam.source === "partner";
+  const partnerLabel = state.partnerSchedule?.label || "TA";
   const detailsId = `exam-details-${index}`;
   const primaryExtras = [
     ["形式", exam.form],
@@ -62,11 +65,11 @@ export function examCardMarkup(exam, index, expandedExamIds) {
       )
       .join("");
 
-  return `<article class="exam-card${countdown.ended ? " ended is-ended" : " upcoming"}${custom ? " is-custom" : ""}${expanded ? " is-expanded" : ""}" data-exam-id="${escapeHtml(exam.id)}">
+  return `<article class="exam-card${countdown.ended ? " ended is-ended" : " upcoming"}${custom ? " is-custom" : ""}${partner ? " is-partner" : ""}${expanded ? " is-expanded" : ""}" data-exam-id="${escapeHtml(exam.id)}">
     <div class="exam-card-summary">
       <div class="exam-card-heading">
         <div class="exam-card-statusline">
-          <span class="exam-source-badge">${custom ? "自行导入" : "教务同步"}</span>
+          <span class="exam-source-badge">${partner ? `${escapeHtml(partnerLabel)} 的考试` : custom ? "自行导入" : "教务同步"}</span>
         </div>
         <h3>${escapeHtml(exam.course)}</h3>
         <div class="exam-compact-facts">
@@ -122,8 +125,53 @@ export function examCardMarkup(exam, index, expandedExamIds) {
 
 export function renderExams() {
   if (state.view !== "exams") return;
-  const exams = sortExams(state.exams, new Date());
-  state.exams = exams;
+  if (!partnerExamControlsBound) {
+    partnerExamControlsBound = true;
+    elements.examPartnerImportBtn?.addEventListener("click", () => {
+      appActions.openPartnerShareModal?.();
+    });
+    elements.examPartnerSeg?.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-exam-partner]");
+      if (!btn) return;
+      state.examPartnerFilter = btn.dataset.examPartner || "all";
+      renderExams();
+    });
+  }
+  const ownExams = sortExams(state.exams, new Date());
+  state.exams = ownExams;
+  const partnerExams = Array.isArray(state.partnerSchedule?.exams)
+    ? sortExams(state.partnerSchedule.exams, new Date())
+    : [];
+  const hasPartnerExams = partnerExams.length > 0;
+  const partnerLabel = state.partnerSchedule?.label || "TA";
+  if (elements.examsView) {
+    elements.examsView.setAttribute("data-partner-color", state.partnerSchedule?.color || "rose");
+  }
+  if (elements.examPartnerImportBtn) {
+    elements.examPartnerImportBtn.textContent = hasPartnerExams
+      ? `管理 ${partnerLabel}`
+      : "+ 导入好友考试";
+  }
+  if (!hasPartnerExams) {
+    state.examPartnerFilter = "all";
+    elements.examPartnerSeg?.classList.add("hidden");
+  } else {
+    elements.examPartnerSeg?.classList.remove("hidden");
+    for (const btn of elements.examPartnerSeg?.querySelectorAll("[data-exam-partner]") || []) {
+      const mode = btn.dataset.examPartner;
+      const active = mode === state.examPartnerFilter;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      if (mode === "all") btn.textContent = `合并对比 (${ownExams.length + partnerExams.length})`;
+      else if (mode === "me") btn.textContent = `我的考试 (${ownExams.length})`;
+      else btn.textContent = `${partnerLabel} (${partnerExams.length})`;
+    }
+  }
+  const exams = !hasPartnerExams || state.examPartnerFilter === "me"
+    ? ownExams
+    : state.examPartnerFilter === "partner"
+      ? partnerExams
+      : sortExams([...ownExams, ...partnerExams], new Date());
   const upcoming = exams.filter((exam) => !examCountdown(exam, new Date()).ended);
   const ended = exams.filter((exam) => examCountdown(exam, new Date()).ended);
   if (
@@ -163,7 +211,8 @@ export function renderExams() {
     elements.examSummary.textContent =
       state.exams.length > 0 ? "当前学期考试均已结束" : "学校当前学期暂无考试";
   } else if (exams.length) {
-    elements.examSummary.textContent = "当前只显示本机自行导入的考试";
+    elements.examSummary.textContent =
+      ownExams.length > 0 ? "当前只显示本机自行导入的考试" : "当前仅显示好友分享的考试";
   } else if (!connected) {
     elements.examSummary.textContent = "登录学校教务后同步考试列表";
   } else {
@@ -171,13 +220,18 @@ export function renderExams() {
   }
 
   let statusText = "";
-  if (state.examError) {
+  const viewingPartnerOnly = state.examPartnerFilter === "partner" && hasPartnerExams;
+  if (viewingPartnerOnly) {
+    statusText = `当前查看 ${partnerLabel} 分享的 ${partnerExams.length} 场考试（只读）。`;
+  } else if (state.examError) {
     statusText = state.examError;
   } else if (state.examSyncing) {
     statusText = state.examHasSynced ? "正在刷新考试安排…" : "正在读取考试安排…";
   } else if (!connected) {
     statusText = exams.length
-      ? "当前显示本机自行导入的考试；连接学校教务后可同步官方考试。"
+      ? ownExams.length > 0
+        ? "当前显示本机自行导入的考试；连接学校教务后可同步官方考试。"
+        : "当前显示好友分享的考试；连接学校教务后可同步你的官方考试。"
       : "连接学校教务后查看考试安排，也可以直接添加自定义考试。";
   } else if (!state.examHasSynced) {
     statusText = "尚未同步考试安排，正在等待学校数据。";
@@ -188,8 +242,8 @@ export function renderExams() {
   }
 
   elements.examState.textContent = statusText;
-  elements.examState.classList.toggle("is-error", Boolean(state.examError));
-  elements.examLogin.classList.toggle("hidden", connected && !loginError);
+  elements.examState.classList.toggle("is-error", !viewingPartnerOnly && Boolean(state.examError));
+  elements.examLogin.classList.toggle("hidden", viewingPartnerOnly || (connected && !loginError));
   elements.examLogin.textContent = loginError ? "重新登录学校教务" : "连接学校教务";
   elements.examRefresh.disabled = state.examSyncing || !connected;
   const groupMarkup = (label, helper, groupExams, tone) =>
@@ -386,7 +440,11 @@ export function openExamDetailsFromSchedule(examId) {
   if (examCountdown(target, new Date()).ended) {
     endedExamsExpanded = true;
   }
+  if (state.examPartnerFilter === "partner") {
+    state.examPartnerFilter = "all";
+  }
   state.expandedExamIds.add(examId);
+  appActions.switchScheduleSubTab?.("exams");
   appActions.setView("exams");
   window.requestAnimationFrame(() => {
     const card = [...elements.examList.querySelectorAll(".exam-card")].find(

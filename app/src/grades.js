@@ -531,3 +531,203 @@ export function formatGradeCredit(value) {
   const rounded = Math.round(Number(value) * 100) / 100;
   return String(rounded);
 }
+
+export function isPassedCreditGrade(grade) {
+  if (!isGradeEffective(grade)) return false;
+  if (!Number.isFinite(grade?.credit) || grade.credit <= 0) return false;
+  if (grade.gpa === 0) return false;
+  const rawScore = cleanGradeText(grade?.score);
+  if (/不及格|不合格|未通过|缺考|作弊/.test(rawScore)) return false;
+  return true;
+}
+
+function compactTermLabel(semester) {
+  const code = String(semester?.code || "");
+  if (/^\d{6}$/.test(code)) {
+    const year = Number(code.slice(0, 4));
+    const term = code.slice(4);
+    if (term === "01") return `${year}秋`;
+    if (term === "02") return `${year + 1}春`;
+    if (term === "03") return `${year + 1}夏`;
+  }
+  return semester?.label || semester?.name || "学期";
+}
+
+export function searchGrades(
+  grades,
+  query = "",
+  { categoryDimension = "", categoryValue = "" } = {},
+) {
+  const list = Array.isArray(grades) ? grades : [];
+  const q = cleanGradeText(query).toLowerCase();
+  const catVal = cleanGradeText(categoryValue);
+  return list.filter((grade) => {
+    if (catVal) {
+      const resolved =
+        categoryDimension === "courseCategory"
+          ? grade?.courseCategory || grade?.courseType || "未分类"
+          : grade?.courseType || grade?.courseCategory || "未分类";
+      if (cleanGradeText(resolved) !== catVal) return false;
+    }
+    if (!q) return true;
+    const haystack = [
+      grade?.course,
+      grade?.courseCategory,
+      grade?.courseType,
+      grade?.teacher,
+      grade?.termName,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+export function summarizeCreditsByCategory(grades, dimension = "courseType") {
+  const { list, supersededIndexes } = selectActiveGradesForGpa(grades);
+  const groups = new Map();
+  let totalCredits = 0;
+
+  list.forEach((grade, index) => {
+    if (supersededIndexes.has(index) || !isPassedCreditGrade(grade)) return;
+    const rawLabel =
+      dimension === "courseCategory"
+        ? grade.courseCategory || grade.courseType || "未分类"
+        : grade.courseType || grade.courseCategory || "未分类";
+    const label = cleanGradeText(rawLabel) || "未分类";
+    const entry = groups.get(label) || { label, credits: 0, count: 0 };
+    entry.credits = Math.round((entry.credits + grade.credit) * 100) / 100;
+    entry.count += 1;
+    totalCredits = Math.round((totalCredits + grade.credit) * 100) / 100;
+    groups.set(label, entry);
+  });
+
+  const items = [...groups.values()]
+    .sort((left, right) => {
+      if (right.credits !== left.credits) return right.credits - left.credits;
+      return left.label.localeCompare(right.label, "zh-CN");
+    })
+    .map((item) => ({
+      ...item,
+      share:
+        totalCredits > 0
+          ? Math.max(1, Math.round((item.credits / totalCredits) * 100))
+          : 0,
+    }));
+
+  return { totalCredits, items };
+}
+
+export function buildSemesterGpaTrend(grades, mode = "all") {
+  const filtered = filterGradesByNature(grades, mode);
+  const semesters = groupGradesBySemester(filtered)
+    .filter((semester) => Number.isFinite(semester.gpa))
+    .sort((left, right) => {
+      if (left.sortKey !== right.sortKey) return left.sortKey - right.sortKey;
+      return left.name.localeCompare(right.name, "zh-CN");
+    });
+
+  return semesters.map((semester) => ({
+    key: semester.key,
+    code: semester.code,
+    label: compactTermLabel(semester),
+    gpa: Number(semester.gpa),
+    credits: Number(semester.credits) || 0,
+    courseCount: Number(semester.includedCount) || 0,
+  }));
+}
+
+export function calculateFinalExamNeed({
+  usualScore = 0,
+  usualRatio = 40,
+  targetScore = 60,
+} = {}) {
+  const usual = Math.min(100, Math.max(0, Number(usualScore) || 0));
+  const ratio = Math.min(95, Math.max(5, Number(usualRatio) || 40));
+  const target = Math.min(100, Math.max(0, Number(targetScore) || 0));
+  const finalWeight = (100 - ratio) / 100;
+  const neededScore = (target - usual * (ratio / 100)) / finalWeight;
+  const maxPossible = usual * (ratio / 100) + 100 * finalWeight;
+  const targetGpa =
+    target >= 60 ? Math.min(5, Math.round(((target - 50) / 10) * 100) / 100) : 0;
+  const status =
+    neededScore <= 0 ? "safe" : neededScore > 100 ? "impossible" : "reachable";
+
+  return {
+    usual,
+    ratio,
+    finalRatio: 100 - ratio,
+    target,
+    targetGpa,
+    neededScore: Math.round(neededScore * 10) / 10,
+    maxPossible: Math.round(maxPossible * 10) / 10,
+    status,
+  };
+}
+
+export function calculateTargetGpaNeed({
+  currentCredits = 0,
+  currentGpa = 0,
+  nextCredits = 1,
+  targetGpa = 0,
+} = {}) {
+  const cOld = Math.max(0, Number(currentCredits) || 0);
+  const gOld = Math.min(5, Math.max(0, Number(currentGpa) || 0));
+  const cNew = Math.max(0.5, Number(nextCredits) || 0.5);
+  const gTarget = Math.min(5, Math.max(0, Number(targetGpa) || 0));
+  const requiredGpa = (gTarget * (cOld + cNew) - gOld * cOld) / cNew;
+  const maxPossibleGpa = (gOld * cOld + 5 * cNew) / (cOld + cNew);
+  const approxScore = Math.min(
+    100,
+    Math.max(0, Math.round((requiredGpa * 10 + 50) * 10) / 10),
+  );
+  const status =
+    requiredGpa <= 0 ? "safe" : requiredGpa > 5 ? "impossible" : "reachable";
+
+  return {
+    currentCredits: cOld,
+    currentGpa: gOld,
+    nextCredits: cNew,
+    targetGpa: gTarget,
+    requiredGpa: Math.round(requiredGpa * 1000) / 1000,
+    maxPossibleGpa: Math.round(maxPossibleGpa * 1000) / 1000,
+    approxScore,
+    status,
+  };
+}
+
+export function simulateGpaWithCourses({
+  currentCredits = 0,
+  currentGpa = 0,
+  courses = [],
+} = {}) {
+  const cOld = Math.max(0, Number(currentCredits) || 0);
+  const gOld = Math.min(5, Math.max(0, Number(currentGpa) || 0));
+  let addedCredits = 0;
+  let addedWeighted = 0;
+
+  for (const item of courses || []) {
+    if (item?.credits === "" || item?.credits == null || item?.score === "" || item?.score == null) {
+      continue;
+    }
+    const credit = Number(item.credits);
+    const score = Number(item.score);
+    if (!Number.isFinite(credit) || credit <= 0 || !Number.isFinite(score)) {
+      continue;
+    }
+    const clampedScore = Math.min(100, Math.max(0, score));
+    const gpa = clampedScore >= 60 ? Math.min(5, (clampedScore - 50) / 10) : 0;
+    addedCredits += credit;
+    addedWeighted += credit * gpa;
+  }
+
+  const totalCredits = cOld + addedCredits;
+  const newGpa =
+    totalCredits > 0 ? (gOld * cOld + addedWeighted) / totalCredits : gOld;
+  return {
+    addedCredits: Math.round(addedCredits * 100) / 100,
+    newGpa: Math.round(newGpa * 1000) / 1000,
+    delta: Math.round((newGpa - gOld) * 1000) / 1000,
+  };
+}

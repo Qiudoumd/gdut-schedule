@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildSemesterGpaTrend,
+  calculateFinalExamNeed,
+  calculateTargetGpaNeed,
   calculateWeightedGpa,
   estimateGpaFromScore,
   estimateScoreFromSplits,
@@ -11,6 +14,9 @@ import {
   isHiddenGradeScore,
   normalizeGrades,
   parseGradeResponse,
+  searchGrades,
+  simulateGpaWithCourses,
+  summarizeCreditsByCategory,
   summarizeGradeData,
 } from "../app/src/grades.js";
 
@@ -426,4 +432,137 @@ test("estimates score and GPA from split scores when main score is hidden or pen
   assert.equal(estimateGpaFromScore("55"), 0);
   assert.equal(estimateGpaFromScore("优秀"), 4.5);
   assert.equal(estimateGpaFromScore("通过"), null);
+});
+
+test("Phase 2: searchGrades, credit categories, GPA trend, and calculators", () => {
+  const grades = normalizeGrades([
+    row({
+      cjdm: "G1",
+      kcmc: "现代天文学导论",
+      xf: "1.5",
+      zcj: "91",
+      cjjd: "4.1",
+      xnxqdm: "202401",
+      xdfsmc: "选修",
+      kcdlmc: "通识教育",
+      kcflmc: "自然科学与工程技术",
+    }),
+    row({
+      cjdm: "G2",
+      kcmc: "中国传统文化概论",
+      xf: "2.0",
+      zcj: "93",
+      cjjd: "4.3",
+      xnxqdm: "202501",
+      xdfsmc: "选修",
+      kcdlmc: "通识教育",
+      kcflmc: "人文社会科学",
+    }),
+    row({
+      cjdm: "G3",
+      kcmc: "信号与系统",
+      xf: "4.0",
+      zcj: "88",
+      cjjd: "3.8",
+      xnxqdm: "202501",
+      xdfsmc: "必修",
+      kcdlmc: "学科基础",
+      kcflmc: "学科基础",
+    }),
+    row({
+      cjdm: "G4",
+      kcmc: "高等数学（挂科）",
+      xf: "5.0",
+      zcj: "45",
+      cjjd: "0",
+      xnxqdm: "202401",
+      xdfsmc: "必修",
+      kcdlmc: "学科基础",
+      kcflmc: "公共基础",
+    }),
+  ]);
+
+  // Cross-semester search & category filter
+  assert.equal(searchGrades(grades, "天文").length, 1);
+  assert.equal(
+    searchGrades(grades, "", {
+      categoryDimension: "courseType",
+      categoryValue: "人文社会科学",
+    }).length,
+    1,
+  );
+
+  // Credits breakdown excludes failed (G4) and supports both dimensions
+  const byType = summarizeCreditsByCategory(grades, "courseType");
+  assert.equal(byType.totalCredits, 7.5);
+  assert.deepEqual(
+    byType.items.map((item) => item.label),
+    ["学科基础", "人文社会科学", "自然科学与工程技术"],
+  );
+  const byCat = summarizeCreditsByCategory(grades, "courseCategory");
+  assert.equal(byCat.totalCredits, 7.5);
+  assert.equal(byCat.items[0].label, "学科基础");
+  assert.equal(byCat.items[1].label, "通识教育");
+  assert.equal(byCat.items[1].credits, 3.5);
+
+  // Chronological GPA trend
+  const trendAll = buildSemesterGpaTrend(grades, "all");
+  assert.deepEqual(
+    trendAll.map((item) => item.label),
+    ["2024秋", "2025秋"],
+  );
+  const trendReq = buildSemesterGpaTrend(grades, "required");
+  assert.equal(trendReq.length, 2);
+  assert.equal(trendReq[0].gpa, 0);
+  assert.equal(trendReq[1].gpa, 3.8);
+
+  // Calculators
+  const finalNeed = calculateFinalExamNeed({
+    usualScore: 88,
+    usualRatio: 40,
+    targetScore: 85,
+  });
+  assert.equal(finalNeed.status, "reachable");
+  assert.equal(finalNeed.neededScore, 83);
+  assert.equal(
+    calculateFinalExamNeed({ usualScore: 98, usualRatio: 90, targetScore: 60 }).status,
+    "safe",
+  );
+  assert.equal(
+    calculateFinalExamNeed({ usualScore: 40, usualRatio: 50, targetScore: 95 }).status,
+    "impossible",
+  );
+
+  const gpaNeed = calculateTargetGpaNeed({
+    currentCredits: 100,
+    currentGpa: 3.8,
+    nextCredits: 20,
+    targetGpa: 3.9,
+  });
+  assert.equal(gpaNeed.status, "reachable");
+  assert.equal(gpaNeed.requiredGpa, 4.4);
+
+  const sim = simulateGpaWithCourses({
+    currentCredits: 100,
+    currentGpa: 3.8,
+    courses: [
+      { credits: 10, score: 92 }, // GPA 4.2
+      { credits: 10, score: 88 }, // GPA 3.8
+    ],
+  });
+  assert.equal(sim.addedCredits, 20);
+  assert.equal(sim.newGpa, 3.833);
+  assert.equal(sim.delta, 0.033);
+
+  const simWithBlank = simulateGpaWithCourses({
+    currentCredits: 100,
+    currentGpa: 3.8,
+    courses: [
+      { credits: 3, score: "" },
+      { credits: "", score: 90 },
+      { credits: 10, score: 90 }, // GPA 4.0
+    ],
+  });
+  assert.equal(simWithBlank.addedCredits, 10);
+  assert.equal(simWithBlank.newGpa, 3.818);
 });

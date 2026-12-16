@@ -1,17 +1,18 @@
 {
-  "versionCode": 55,
-  "versionName": "3.0.3.1",
-  "releaseTitle": "广工课表 v3.0.3.1",
-  "sizeBytes": 338101,
-  "sha256": "D24AB467D099412B172F58F483891CB19A3E6B6FD69FDD85B9466E1EB3D02D95",
-  "releaseUrl": "https://github.com/Qiudoumd/gdut-schedule/releases/tag/v3.0.3.1",
+  "versionCode": 56,
+  "versionName": "3.1.0",
+  "releaseTitle": "广工课表 v3.1.0",
+  "sizeBytes": 403637,
+  "sha256": "7DE9308EFA0DE4A69D49E61A4F4807BA3E0E376E182A92DA7DE84E2C951CAE8F",
+  "releaseUrl": "https://github.com/Qiudoumd/gdut-schedule/releases/tag/v3.1.0",
   "downloadUrls": [
-    "https://ghfast.top/https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.0.3.1/gdut-schedule-v3.0.3.1-b55.apk",
-    "https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.0.3.1/gdut-schedule-v3.0.3.1-b55.apk"
+    "https://ghfast.top/https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.1.0/gdut-schedule-v3.1.0-b56.apk",
+    "https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.1.0/gdut-schedule-v3.1.0-b56.apk"
   ],
   "notes": [
-    "新增未评教提前查分兜底：主成绩页未显示或屏蔽总评时自动从查卷接口补回课程与成绩，若仍缺总评且分项与占比完整则自动按占比推算总评与参考绩点",
-    "优化应用内检查更新：改为每次打开 App 静默检查一次更新（无 24 小时冷却，不弹窗不卡启动），并接入国内实时加速源（免梯子直连、不再受 jsDelivr 12 小时缓存延迟影响）",
-    "优化 4 段补丁版本号（如 v3.0.3.1）的语义化比对逻辑，修复未评教占位绩点 0 覆盖与小数参考绩点显示精度问题"
+    "新增「我的」折叠主题卡片设计、全量加密/明文备份导出与重装自动识别恢复，支持第三方手表/手环通知转发与单节上课快捷免打扰",
+    "成绩页重构为「考试成绩 / 学分趋势 / 绩点测算」三栏模式：默认展示考试成绩与跨学期搜索，新增通识/专业学分分布、毕业培养方案进度审计、GPA 趋势分析及期末保底与目标绩点计算器",
+    "日程与社交协作升级：新增作业通知文字智能识别生成 DDL（含 7/3/1/当天 灵动岛静默预警与 2 小时提醒），新增超短 G3- 课表与考试分享码（默认 7 天有效、支持隐私隐藏与好友共同空闲/冲突对比）",
+    "新增官方空教室一键查询、教务课表变更对比提醒与课程独立备注；全面适配浅/深色、自定义壁纸与弹窗键盘体验"
   ]
 }

@@ -151,6 +151,9 @@ final class OriginOsNotification {
                     )
                 );
             CourseReminderReceiver.attachTaskActions(builder, context, event, notificationId);
+            if ("course".equals(kind)) {
+                CourseReminderReceiver.attachCourseDndAction(builder, context, event, notificationId);
+            }
             manager.notify(notificationId, builder.build());
             return true;
         } catch (Exception ignored) {

@@ -1,5 +1,10 @@
 import { PERIOD_TIMES, localDateKey, parseDateKey } from "./schedule.js";
 import { PICKER_WEEKDAYS, $, elements, openDialog, closeDialog, formatDate, state } from "./app-core.js";
+import {
+  CAMPUS_OPTIONS,
+  WEEKDAY_CHOICE_OPTIONS,
+  buildingOptionsForCampus,
+} from "./phase4.js";
 
 let activePicker = null;
 
@@ -33,8 +38,21 @@ export function syncPickerTrigger(input) {
   } else if (kind === "time") {
     display = /^\d{2}:\d{2}$/.test(input.value) ? input.value : "选择时间";
   } else if (kind === "choice") {
-    if (trigger.dataset.pickerSource === "courses") {
+    const source = trigger.dataset.pickerSource || "";
+    if (source === "courses") {
       display = input.value || "不关联具体课程";
+    } else if (source === "campuses") {
+      display = CAMPUS_OPTIONS.find((item) => item.value === input.value)?.label || "选择校区";
+    } else if (source === "buildings") {
+      const campusVal = document.getElementById("room-campus-input")?.value || "1";
+      display =
+        buildingOptionsForCampus(campusVal).find((item) => item.value === input.value)?.label ||
+        "选择教学楼";
+    } else if (source === "weeks") {
+      display = input.value ? `第 ${input.value} 周` : "选择周次";
+    } else if (source === "weekdays") {
+      display =
+        WEEKDAY_CHOICE_OPTIONS.find((item) => item.value === input.value)?.label || "选择星期";
     } else {
       const option = periodPickerOptions().find(
         (item) => item.value === input.value,
@@ -356,8 +374,25 @@ export function openPicker(trigger) {
     showPickerPanel(elements.pickerTimePanel);
     renderPickerTime({ scroll: false });
   } else {
-    const isCourses = trigger.dataset.pickerSource === "courses";
-    activePicker.options = isCourses ? coursePickerOptions() : periodPickerOptions();
+    const source = trigger.dataset.pickerSource || "";
+    const isCourses = source === "courses";
+    if (isCourses) {
+      activePicker.options = coursePickerOptions();
+    } else if (source === "campuses") {
+      activePicker.options = CAMPUS_OPTIONS;
+    } else if (source === "buildings") {
+      const campusVal = document.getElementById("room-campus-input")?.value || "1";
+      activePicker.options = buildingOptionsForCampus(campusVal);
+    } else if (source === "weeks") {
+      activePicker.options = Array.from({ length: 22 }, (_, i) => ({
+        value: String(i + 1),
+        label: `第 ${i + 1} 周`,
+      }));
+    } else if (source === "weekdays") {
+      activePicker.options = WEEKDAY_CHOICE_OPTIONS;
+    } else {
+      activePicker.options = periodPickerOptions();
+    }
     activePicker.selectedValue = isCourses
       ? input.value || ""
       : input.value || activePicker.options[0]?.value || "";

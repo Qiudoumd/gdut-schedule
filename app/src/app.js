@@ -44,9 +44,15 @@ import {
   summarizeGradeData,
 } from "./grades.js";
 import {
+  buildAutoDndWindows,
+  buildBackupPayload,
+  parseBackupPayload,
+} from "./backup.js";
+import {
   TASKS_STORAGE_KEY,
   buildTaskReminderEvents,
   buildUpcomingScheduleSummary,
+  normalizeTasks,
   sortTasks,
   taskCountdown,
 } from "./tasks.js";
@@ -54,6 +60,7 @@ import {
   ensureTasksLoaded,
   handleTaskListClick,
   handleTaskSubmit,
+  initTaskParseFeatures,
   loadTasksFromStorage,
   openTaskDialog,
   renderTasks,
@@ -61,11 +68,30 @@ import {
   syncNativeCompletedTasks,
   updateScheduleSubTabBadges,
 } from "./tasks-view.js";
+import {
+  PARTNER_COLORS,
+  PARTNER_STORAGE_KEY,
+  computeMutualFreeBlocks,
+  decodeTimetableShareCode,
+  encodeTimetableShareCode,
+} from "./social-ddl.js";
+import {
+  CLASSROOM_CACHE_STORAGE_KEY,
+  COURSE_NOTES_STORAGE_KEY,
+  CREDIT_AUDIT_STORAGE_KEY,
+  buildClassroomAvailability,
+  buildingOptionsForCampus,
+  diffSchoolCourses,
+  normalizeCourseNotes,
+  parseCreditAuditResponse,
+} from "./phase4.js";
 
 import {
   AUTO_REFRESH_MS,
+  AUTOMATION_STORAGE_KEY,
   BACKGROUND_STORAGE_KEY,
   BASE_URL,
+  DEFAULT_AUTOMATION_SETTINGS,
   DEFAULT_REMINDER_SETTINGS,
   EXAM_AUTO_REFRESH_MS,
   EXAM_STORAGE_KEY,
@@ -117,6 +143,7 @@ import {
   handleReminderRangeInput,
   leaveBackgroundAdjustment,
   loadCustomizationSettings,
+  normalizeReminderSettings,
   openBackgroundAdjustment,
   openBackgroundPicker,
   renderBackgroundPreview,
@@ -153,6 +180,7 @@ import {
 import { renderGrades } from "./grades-view.js";
 
 function setView(view) {
+  document.body.classList.remove("is-keyboard-open");
   const previousView = state.view;
   state.view = ["schedule", "custom", "exams", "grades", "mine", "personalize"].includes(view)
     ? view
@@ -717,6 +745,7 @@ function flushFocusSchedule() {
   focusSyncTimer = null;
   const api = window.GDUTSchedule;
   syncWidgetSnapshot();
+  syncAutoDndSchedule();
   if (!api?.syncFocusEvents) return;
   try {
     const payload = compactFocusPayload(focusEvents());
@@ -2019,6 +2048,7 @@ function renderAccount() {
     state.examAuthenticated ||
     state.gradeAuthenticated;
   elements.accountStatus.textContent = signedIn ? "学校教务已连接" : "未连接学校教务";
+  elements.syncStatus.textContent = signedIn ? "已连接" : "未连接";
   elements.syncStatus.classList.toggle("ready", signedIn);
   elements.loginBtn.textContent = signedIn ? "重新登录学校教务" : "连接学校教务";
   elements.lastSync.textContent =
@@ -2031,8 +2061,10 @@ function renderAccount() {
     !state.grades.length &&
     !state.tasks.length &&
     !state.customCourseRules.length &&
+    !state.partnerSchedule &&
     state.backgroundSettings?.type === "default";
   elements.mineError.textContent = state.error;
+  syncMineDataSummary();
 }
 
 function updateFocusWeekChip() {
@@ -2276,13 +2308,13 @@ function setTimetableStackFront(stack, requestedIndex) {
   stack.dataset.frontKind = frontCard.dataset.stackKind || "";
   stack.setAttribute(
     "aria-label",
-    `重叠安排，当前显示${frontCard.dataset.stackKind === "exam" ? "考试" : "课程"}：${frontCard.dataset.stackName || ""}`,
+    `重叠安排，当前显示${frontCard.dataset.stackKind === "exam" ? "考试" : frontCard.dataset.stackKind === "partner" ? "好友课程" : "课程"}：${frontCard.dataset.stackName || ""}`,
   );
 
   const next = cards[(frontIndex + 1) % count];
   const cycleButton = stack.querySelector('[data-stack-direction="cycle"]');
   const describe = (card) =>
-    `${card.dataset.stackKind === "exam" ? "考试" : "课程"}“${card.dataset.stackName || ""}”`;
+    `${card.dataset.stackKind === "exam" ? "考试" : card.dataset.stackKind === "partner" ? "好友课程" : "课程"}“${card.dataset.stackName || ""}”`;
   if (cycleButton) {
     cycleButton.setAttribute("aria-label", `将${describe(next)}移到上层`);
     cycleButton.title = `切换到${describe(next)}`;
@@ -2312,6 +2344,14 @@ function saveWeekendMode(mode) {
 function weekHasWeekendActivity(weekCourses, days, examsByDate) {
   if ((weekCourses || []).some((course) => Number(course.weekday) >= 6)) {
     return true;
+  }
+  if (state.partnerSchedule?.courses?.length && state.partnerMode !== "me") {
+    const partnerWeekend = state.partnerSchedule.courses.some(
+      (item) =>
+        Number(item.week) === Number(state.selectedWeek) &&
+        Number(item.weekday) >= 6,
+    );
+    if (partnerWeekend) return true;
   }
   const sat = days[5];
   const sun = days[6];
@@ -2563,6 +2603,14 @@ function bindTodayStripFade() {
 function renderTimetableGrid(weekCourses, days, examsByDate = new Map(), { collapseWeekend = false } = {}) {
   const visibleDays = collapseWeekend ? days.slice(0, 5) : days;
   elements.timetableGrid.classList.toggle("is-weekdays-only", collapseWeekend);
+  const partnerMode = state.partnerSchedule?.courses?.length ? state.partnerMode : "me";
+  const partnerWeekCourses =
+    partnerMode === "me"
+      ? []
+      : (state.partnerSchedule?.courses || []).filter(
+          (item) => Number(item.week) === Number(state.selectedWeek),
+        );
+  const myRenderedCourses = partnerMode === "ta" ? [] : weekCourses || [];
   let rows = `<div class="time-rail">`;
   for (const { period, start, end } of PERIOD_TIMES) {
     rows += `<div class="time-cell"><strong>${period}</strong><span>${start}</span><span>${end}</span></div>`;
@@ -2571,10 +2619,27 @@ function renderTimetableGrid(weekCourses, days, examsByDate = new Map(), { colla
   let dayColumns = `<div class="day-columns">`;
   for (const [index, dayInfo] of visibleDays.entries()) {
     const weekday = index + 1;
-    const dayCourses = (weekCourses || []).filter(
+    const dayCourses = myRenderedCourses.filter(
       (course) => course.weekday === weekday,
     );
-    const dayExamEntries = examGridEntries(examsByDate.get(dayInfo.dateKey) || []);
+    const dayPartnerCourses = partnerWeekCourses.filter(
+      (course) => Number(course.weekday) === weekday,
+    );
+    const dayExamEntries = partnerMode === "ta" ? [] : examGridEntries(examsByDate.get(dayInfo.dateKey) || []);
+    const examOccupiedBlocks = dayExamEntries.map((entry) => ({
+      weekday,
+      startPeriod: entry.range.startPeriod,
+      endPeriod: entry.range.endPeriod,
+    }));
+    const mutualFreeBlocks =
+      partnerMode === "compare"
+        ? computeMutualFreeBlocks(
+            [...dayCourses, ...examOccupiedBlocks],
+            dayPartnerCourses,
+            weekday,
+          )
+        : [];
+    const freeStartMap = new Map(mutualFreeBlocks.map((b) => [b.startPeriod, b]));
     const dayItems = [
       ...dayExamEntries.map((entry) => ({
         kind: "exam",
@@ -2588,10 +2653,16 @@ function renderTimetableGrid(weekCourses, days, examsByDate = new Map(), { colla
         endPeriod: Number(course.endPeriod),
         course,
       })),
+      ...dayPartnerCourses.map((course) => ({
+        kind: "partner",
+        startPeriod: Number(course.startPeriod),
+        endPeriod: Number(course.endPeriod),
+        course,
+      })),
     ].sort(
       (left, right) =>
         left.startPeriod - right.startPeriod ||
-        (left.kind === right.kind ? 0 : left.kind === "exam" ? -1 : 1) ||
+        (left.kind === right.kind ? 0 : left.kind === "exam" ? -1 : left.kind === "course" ? 0 : 1) ||
         left.endPeriod - right.endPeriod,
     );
     const groupsByStart = new Map();
@@ -2603,12 +2674,14 @@ function renderTimetableGrid(weekCourses, days, examsByDate = new Map(), { colla
           maxEnd: item.endPeriod,
           exams: [],
           courses: [],
+          partners: [],
         };
         groupsByStart.set(item.startPeriod, currentGroup);
       } else {
         currentGroup.maxEnd = Math.max(currentGroup.maxEnd, item.endPeriod);
       }
       if (item.kind === "exam") currentGroup.exams.push(item.entry);
+      else if (item.kind === "partner") currentGroup.partners.push(item.course);
       else currentGroup.courses.push(item.course);
     }
     dayColumns += `<div class="day-column${dayInfo.isToday ? " is-today" : ""}" data-date-key="${dayInfo.dateKey}">`;
@@ -2619,22 +2692,32 @@ function renderTimetableGrid(weekCourses, days, examsByDate = new Map(), { colla
       const group = groupsByStart.get(period) || null;
       const startingExams = group ? group.exams : [];
       const startingCourses = group ? group.courses : [];
+      const startingPartners = group ? group.partners : [];
       const hasCourse = coveringCourses.length > 0;
       const startsHere = dayCourses.some((item) => item.startPeriod === period);
       const hasExamHere = dayExamEntries.some(({ range }) => range.startPeriod === period);
       const covered = hasCourse && !startsHere;
-      const stackSize = startingExams.length + startingCourses.length;
+      const stackSize = startingExams.length + startingCourses.length + startingPartners.length;
+      const freeBlock = stackSize === 0 ? freeStartMap.get(period) : null;
       dayColumns += `<div class="grid-cell${hasCourse ? " has-course" : ""}${startsHere ? " course-start" : ""}${covered ? " covered" : ""}${hasExamHere ? " has-exam" : ""}" data-day="${dayInfo.day}" data-period="${period}">`;
       if (stackSize >= 2) {
         const firstIsExam = startingExams.length > 0;
+        const firstKind = firstIsExam
+          ? "exam"
+          : startingCourses.length
+            ? "course"
+            : "partner";
         const firstLabel = firstIsExam
           ? `考试：${startingExams[0].exam.course}`
-          : `课程：${startingCourses[0].name}`;
+          : startingCourses.length
+            ? `课程：${startingCourses[0].name}`
+            : `TA：${startingPartners[0].name}`;
         const stackName = [
           ...startingExams.map(({ exam }) => `考试 ${exam.course}`),
           ...startingCourses.map((item) => `课程 ${item.name}`),
+          ...startingPartners.map((item) => `TA ${item.name}`),
         ].join("、");
-        dayColumns += `<div class="block-stack" data-stack-key="${dayInfo.dateKey}-${period}" data-stack-start-period="${period}" data-stack-size="${stackSize}" data-front-index="0" data-front-kind="${firstIsExam ? "exam" : "course"}" role="group" aria-label="${escapeHtml(`重叠安排，当前显示${firstLabel}`)}" title="${escapeHtml(stackName)}">`;
+        dayColumns += `<div class="block-stack" data-stack-key="${dayInfo.dateKey}-${period}" data-stack-start-period="${period}" data-stack-size="${stackSize}" data-front-index="0" data-front-kind="${firstKind}" role="group" aria-label="${escapeHtml(`重叠安排，当前显示${firstLabel}`)}" title="${escapeHtml(stackName)}">`;
         startingExams.forEach((entry, stackIndex) => {
           dayColumns += examBlockMarkup(entry.exam, entry.range, entry.index, {
             stackIndex,
@@ -2649,6 +2732,12 @@ function renderTimetableGrid(weekCourses, days, examsByDate = new Map(), { colla
             past: isCoursePast(courseItem, dayInfo.date),
           });
         });
+        startingPartners.forEach((partnerCourse, offset) => {
+          dayColumns += partnerBlockMarkup(partnerCourse, {
+            stackIndex: startingExams.length + startingCourses.length + offset,
+            stackSize,
+          });
+        });
         dayColumns += `<div class="stack-controls" role="group" aria-label="切换重叠安排">
           <button data-stack-direction="cycle" type="button" aria-label="切换重叠卡片">↻</button>
         </div></div>`;
@@ -2661,6 +2750,11 @@ function renderTimetableGrid(weekCourses, days, examsByDate = new Map(), { colla
       } else if (startingExams.length === 1) {
         const entry = startingExams[0];
         dayColumns += examBlockMarkup(entry.exam, entry.range, entry.index);
+      } else if (startingPartners.length === 1) {
+        dayColumns += partnerBlockMarkup(startingPartners[0]);
+      } else if (freeBlock) {
+        const span = Math.max(1, freeBlock.endPeriod - freeBlock.startPeriod + 1);
+        dayColumns += `<div class="mutual-free-block" data-period-count="${span}"><span>共同空闲</span></div>`;
       }
       dayColumns += `</div>`;
     }
@@ -2731,6 +2825,13 @@ function showCourseDialog(course) {
   elements.courseContent.textContent = course.content || "";
   elements.courseContentRow.classList.toggle("hidden", !course.content);
   state.activeCourseOccurrence = course;
+  if (elements.courseNoteInput) {
+    const courseName = String(course.name || "").trim();
+    elements.courseNoteInput.value = (courseName && state.courseNotes?.[courseName]) || "";
+    if (elements.courseNoteStatus) {
+      elements.courseNoteStatus.textContent = elements.courseNoteInput.value ? "已保存" : "";
+    }
+  }
   const todayKey = localDateKey(new Date());
   const occurrenceDate =
     course.dateKey ||
@@ -2746,8 +2847,14 @@ function render() {
   const courseWeeks = [
     ...new Set(state.courses.map((course) => course.week).filter(Boolean)),
   ].sort((a, b) => a - b);
+  const partnerWeeks =
+    state.partnerSchedule?.courses?.length && state.partnerMode !== "me"
+      ? state.partnerSchedule.courses
+          .map((course) => Number(course.week))
+          .filter(Boolean)
+      : [];
   const availableWeeks = [
-    ...new Set([...courseWeeks, ...examWeekNumbers(state.exams)]),
+    ...new Set([...courseWeeks, ...partnerWeeks, ...examWeekNumbers(state.exams)]),
   ].sort((a, b) => a - b);
   const hasCourseData = courseWeeks.length > 0;
   const hasData = availableWeeks.length > 0;
@@ -2807,6 +2914,7 @@ function render() {
         : "仅看工作日";
   }
   renderTodayBanner(hasData);
+  renderPartnerControls(weekCourses, days);
 
   if (!hasData) {
     elements.scheduleState.textContent =
@@ -2912,6 +3020,10 @@ function consumeApiPayload(payload, { preserveView = false } = {}) {
     state.hiddenSchoolCourses = [];
     clearStaleSemesterExams();
   }
+  const courseDiff =
+    !semesterChanged && state.schoolCourses.length > 0
+      ? diffSchoolCourses(state.schoolCourses, courses)
+      : { changes: [], hasChanges: false };
   state.semester = SEMESTER;
   state.schoolCourses = courses;
   state.anchor = monday && inferredWeek ? { week: inferredWeek, monday } : null;
@@ -2934,6 +3046,7 @@ function consumeApiPayload(payload, { preserveView = false } = {}) {
   if (hiddenReconcile.removed > 0) {
     toast(`已清理 ${hiddenReconcile.removed} 条学校已不存在的隐藏记录`);
   }
+  return courseDiff.changes;
 }
 
 function consumeApiText(text, options) {
@@ -3139,9 +3252,8 @@ async function fetchFromWebView(options = {}) {
   const bridgeResult = requestTimetableViaBridge();
   if (bridgeResult) {
     const text = await bridgeResult;
-    if (epoch !== state.dataEpoch) return;
-    consumeBridgeResponse(text, options);
-    return;
+    if (epoch !== state.dataEpoch) return [];
+    return consumeBridgeResponse(text, options) || [];
   }
 
   if (location.protocol === "https:" && !location.pathname.endsWith("/public/index.html")) {
@@ -3151,9 +3263,8 @@ async function fetchFromWebView(options = {}) {
     );
     if (!response.ok) throw new Error(`教务系统返回 HTTP ${response.status}`);
     const text = await response.text();
-    if (epoch !== state.dataEpoch) return;
-    consumeApiText(text, options);
-    return;
+    if (epoch !== state.dataEpoch) return [];
+    return consumeApiText(text, options) || [];
   }
 
   throw new Error("当前预览环境没有登录会话。请先使用 Android 安装包连接学校。");
@@ -3225,8 +3336,9 @@ async function login() {
       const schedulePromise = fetchFromWebView();
       const examPromise = syncExams({ silent: true });
       const gradePromise = syncGrades({ silent: true });
+      let courseChanges = [];
       try {
-        await schedulePromise;
+        courseChanges = (await schedulePromise) || [];
       } finally {
         state.syncing = false;
         finishLoading();
@@ -3242,8 +3354,8 @@ async function login() {
         const addedGrades = hadPreviousGradeSync
           ? state.grades.filter((grade) => !prevGradeKeys.has(gradeDiffKey(grade)))
           : [];
-        if (addedExams.length > 0 || addedGrades.length > 0) {
-          openSyncUpdateDialog({ exams: addedExams, grades: addedGrades });
+        if (courseChanges.length > 0 || addedExams.length > 0 || addedGrades.length > 0) {
+          openSyncUpdateDialog({ courseChanges, exams: addedExams, grades: addedGrades });
         }
       });
       return;
@@ -3272,19 +3384,23 @@ function gradeDiffKey(grade) {
   ].join("|");
 }
 
-function openSyncUpdateDialog({ exams = [], grades = [] } = {}) {
+function openSyncUpdateDialog({ courseChanges = [], exams = [], grades = [] } = {}) {
+  const hasCourses = courseChanges.length > 0;
   const hasExams = exams.length > 0;
   const hasGrades = grades.length > 0;
-  if (!hasExams && !hasGrades) return;
+  if (!hasCourses && !hasExams && !hasGrades) return;
 
-  elements.syncUpdateTitle.textContent =
-    hasExams && hasGrades
-      ? "读取到新的考试安排与成绩"
-      : hasExams
-        ? "读取到新的考试安排"
-        : "读取到新的课程成绩";
+  const titleParts = [
+    hasCourses ? "课表变动" : "",
+    hasExams ? "考试安排" : "",
+    hasGrades ? "课程成绩" : "",
+  ].filter(Boolean);
+  elements.syncUpdateTitle.textContent = `读取到新的${titleParts.join("与")}`;
 
   elements.syncUpdatePills.innerHTML = [
+    hasCourses
+      ? `<span class="sync-update-pill is-course">课表变动 ${courseChanges.length} 处</span>`
+      : "",
     hasExams
       ? `<span class="sync-update-pill is-exam">新增 ${exams.length} 场考试</span>`
       : "",
@@ -3294,6 +3410,27 @@ function openSyncUpdateDialog({ exams = [], grades = [] } = {}) {
   ].join("");
 
   const sections = [];
+  if (hasCourses) {
+    const visible = courseChanges.slice(0, 5);
+    const items = visible
+      .map(
+        (item) => `<div class="sync-update-item">
+          <div class="sync-update-item-main">
+            <div class="sync-update-item-name">${escapeHtml(item.course || "课程变动")}</div>
+            <div class="sync-update-item-meta">${escapeHtml(item.detail || "")}</div>
+          </div>
+          <span class="sync-update-badge">${escapeHtml(item.tag || "变动")}</span>
+        </div>`,
+      )
+      .join("");
+    const more =
+      courseChanges.length > visible.length
+        ? `<p class="sync-update-more">其余 ${courseChanges.length - visible.length} 处变动已在课表中同步更新</p>`
+        : "";
+    sections.push(
+      `<div><p class="sync-update-group-title">课表排课变动</p><div class="sync-update-list">${items}</div>${more}</div>`,
+    );
+  }
   if (hasExams) {
     const visible = exams.slice(0, 4);
     const items = visible
@@ -3358,8 +3495,12 @@ async function sync() {
   state.syncing = true;
   try {
     showLoading("正在同步学校课表…");
-    await fetchFromWebView();
-    toast("课表已更新");
+    const courseChanges = (await fetchFromWebView()) || [];
+    if (courseChanges.length > 0) {
+      openSyncUpdateDialog({ courseChanges });
+    } else {
+      toast("课表已更新");
+    }
   } catch (error) {
     const message = error.message || String(error);
     if (state.courses.length > 0) {
@@ -3564,6 +3705,7 @@ Object.assign(appActions, {
   saveExamState,
   saveState,
   setView,
+  switchScheduleSubTab,
   syncFocusSchedule,
   syncWidgetSnapshot,
   updateScheduleSubTabBadges,
@@ -3836,6 +3978,11 @@ elements.timetableGrid.addEventListener("click", (event) => {
     openExamDetailsFromSchedule(examBlock.dataset.examId);
     return;
   }
+  const partnerBlock = event.target.closest(".course-block.partner-course");
+  if (partnerBlock) {
+    toast(partnerBlock.dataset.partnerLabel || "TA 课程");
+    return;
+  }
   const block = event.target.closest(".course-block[data-course-index]");
   if (!block) return;
   showCourseDialog(state.currentWeekCourses[Number(block.dataset.courseIndex)]);
@@ -3892,11 +4039,35 @@ elements.clearData.addEventListener("click", async () => {
   localStorage.removeItem(WEEKEND_STORAGE_KEY);
   localStorage.removeItem(BACKGROUND_STORAGE_KEY);
   localStorage.removeItem(PERMISSION_GUIDE_STORAGE_KEY);
+  localStorage.removeItem(PARTNER_STORAGE_KEY);
+  localStorage.removeItem(AUTOMATION_STORAGE_KEY);
+  localStorage.removeItem(COURSE_NOTES_STORAGE_KEY);
+  localStorage.removeItem(CREDIT_AUDIT_STORAGE_KEY);
+  localStorage.removeItem(CLASSROOM_CACHE_STORAGE_KEY);
+  state.courseNotes = {};
+  state.creditAudit = null;
   state.permissionGuide = {
     autostartConfirmed: false,
     islandConfirmed: false,
     firstSyncPrompted: false,
   };
+  state.partnerSchedule = null;
+  state.partnerMode = "me";
+  state.examPartnerFilter = "all";
+  state.automationSettings = {
+    wearable: { ...DEFAULT_AUTOMATION_SETTINGS.wearable },
+    dnd: {
+      ...DEFAULT_AUTOMATION_SETTINGS.dnd,
+      granted: Boolean(state.automationSettings?.dnd?.granted),
+    },
+  };
+  try {
+    window.GDUTSchedule?.setWearableConfig?.(JSON.stringify(state.automationSettings.wearable));
+    window.GDUTSchedule?.setAutoDndConfig?.(JSON.stringify(state.automationSettings.dnd));
+    window.GDUTSchedule?.syncAutoDndWindows?.("[]");
+  } catch {
+    // Ignore non-Android preview
+  }
   state.semester = SEMESTER;
   state.schoolCourses = [];
   state.customCourseRules = [];
@@ -3956,6 +4127,8 @@ elements.clearData.addEventListener("click", async () => {
   renderGrades();
   renderCustomSchedule();
   renderPersonalize();
+  renderAutomationUI();
+  syncMineDataSummary();
   setTimeout(() => refreshFocusStatus(), 350);
   toast("本地数据、背景与登录会话已清除");
 });
@@ -4044,6 +4217,17 @@ function dismissTopDialog() {
     toast("已转入后台下载更新，可在通知栏查看进度");
   }
   closeDialog(topDialog);
+  if (topDialog === elements.taskParseDialog) {
+    appActions.resetTaskParseDialog?.();
+  } else if (topDialog === elements.gradeCalcDialog) {
+    appActions.resetGradeCalcOnClose?.();
+  } else if (topDialog === elements.partnerShareDialog) {
+    if (elements.partnerCodeInput) elements.partnerCodeInput.value = "";
+    if (elements.partnerImportError) elements.partnerImportError.textContent = "";
+  } else if (topDialog === elements.backupImportDialog) {
+    pendingParsedBackup = null;
+    if (elements.backupManualText) elements.backupManualText.value = "";
+  }
   return true;
 }
 
@@ -4819,6 +5003,11 @@ window.visualViewport?.addEventListener("resize", syncBackgroundPreviewRatio, {
 });
 runAfterFirstPaint(hydrateStartupState);
 initAppUpdateChecker();
+initMinePhase1Features();
+initTaskParseFeatures();
+initPartnerScheduleFeatures();
+initPhase4Features();
+initKeyboardDockGuard();
 window.setInterval(() => {
   if (state.view === "schedule" && !document.hidden) {
     refreshScheduleTemporalStyles();
@@ -5255,6 +5444,1465 @@ function initAppUpdateChecker() {
   window.setTimeout(() => {
     requestAppUpdateCheck({ silent: true });
   }, 4000);
+}
+
+let pendingParsedBackup = null;
+let pendingBackupExportRequestId = "";
+let pendingBackupImportRequestId = "";
+
+function loadAutomationSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTOMATION_STORAGE_KEY) || "null");
+    state.automationSettings = {
+      wearable: {
+        enabled: Boolean(raw?.wearable?.enabled),
+        courses: raw?.wearable?.courses !== false,
+        exams: raw?.wearable?.exams !== false,
+        tasks: raw?.wearable?.tasks !== false,
+      },
+      dnd: {
+        enabled: Boolean(raw?.dnd?.enabled),
+        includeExams: raw?.dnd?.includeExams !== false,
+        leadMinutes: Number(raw?.dnd?.leadMinutes) >= 5 ? 5 : 1,
+        granted: false,
+      },
+    };
+  } catch {
+    state.automationSettings = {
+      wearable: { ...DEFAULT_AUTOMATION_SETTINGS.wearable },
+      dnd: { ...DEFAULT_AUTOMATION_SETTINGS.dnd },
+    };
+  }
+}
+
+function saveAutomationSettings() {
+  try {
+    localStorage.setItem(
+      AUTOMATION_STORAGE_KEY,
+      JSON.stringify({
+        wearable: state.automationSettings.wearable,
+        dnd: {
+          enabled: state.automationSettings.dnd.enabled,
+          includeExams: state.automationSettings.dnd.includeExams,
+          leadMinutes: state.automationSettings.dnd.leadMinutes,
+        },
+      }),
+    );
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+let lastAutoDndPayloadJson = "";
+
+function syncAutoDndSchedule() {
+  const api = window.GDUTSchedule;
+  if (!api?.syncAutoDndWindows) return;
+  try {
+    const dnd = state.automationSettings?.dnd || DEFAULT_AUTOMATION_SETTINGS.dnd;
+    if (!dnd.enabled) {
+      if (lastAutoDndPayloadJson === "[]") return;
+      lastAutoDndPayloadJson = "[]";
+      api.syncAutoDndWindows("[]");
+      return;
+    }
+    if (dnd.includeExams !== false) {
+      loadExamState();
+    }
+    const windows = buildAutoDndWindows({
+      courses: state.courses,
+      anchor: state.anchor,
+      exams: state.exams,
+      now: new Date(),
+      daysAhead: 150,
+      includeExams: dnd.includeExams !== false,
+    });
+    const payload = JSON.stringify(windows);
+    if (payload === lastAutoDndPayloadJson) return;
+    lastAutoDndPayloadJson = payload;
+    api.syncAutoDndWindows(payload);
+  } catch {
+    // Ignore non-native shells.
+  }
+}
+
+function syncMineDataSummary() {
+  loadExamState();
+  loadGradeState();
+  ensureTasksLoaded();
+  const courseCount = state.courses?.length || 0;
+  const scheduleItemCount = (state.exams?.length || 0) + (state.tasks?.length || 0);
+  const gradeCount = state.grades?.length || 0;
+  if (elements.backupStatCourses) {
+    elements.backupStatCourses.textContent = `${courseCount} 门`;
+  }
+  if (elements.backupStatTasks) {
+    elements.backupStatTasks.textContent = `${scheduleItemCount} 项`;
+  }
+  if (elements.backupStatExams) {
+    elements.backupStatExams.textContent = `${gradeCount} 门`;
+  }
+  if (elements.mineDataSummary) {
+    elements.mineDataSummary.textContent =
+      `${courseCount} 门课 · ${scheduleItemCount} 项日程 · ${gradeCount} 门成绩`;
+  }
+  if (elements.mineThemeSummary && elements.themeStatus) {
+    elements.mineThemeSummary.textContent = `当前：${elements.themeStatus.textContent || "跟随系统"}`;
+  }
+  if (elements.mineCalendarSummary && elements.calendarSyncStatus) {
+    elements.mineCalendarSummary.textContent =
+      elements.calendarSyncStatus.textContent || "未同步 · 支持课程、考试与待办 DDL";
+  }
+}
+
+function renderAutomationUI() {
+  const wearable = state.automationSettings.wearable;
+  const dnd = state.automationSettings.dnd;
+  const hasNative = Boolean(window.GDUTSchedule?.getAutomationStatus);
+
+  if (elements.wearableBadge) {
+    elements.wearableBadge.textContent = wearable.enabled ? "已开启" : "未开启";
+    elements.wearableBadge.classList.toggle("ready", wearable.enabled);
+  }
+  if (elements.wearableToggle) {
+    elements.wearableToggle.classList.toggle("is-on", wearable.enabled);
+    elements.wearableToggle.setAttribute("aria-checked", wearable.enabled ? "true" : "false");
+  }
+  const syncChip = (el, active) => {
+    if (!el) return;
+    el.classList.toggle("is-selected", active);
+    el.setAttribute("aria-pressed", active ? "true" : "false");
+  };
+  syncChip(elements.wearableOptCourses, wearable.courses);
+  syncChip(elements.wearableOptExams, wearable.exams);
+  syncChip(elements.wearableOptTasks, wearable.tasks);
+
+  const dndGranted = hasNative ? Boolean(dnd.granted) : true;
+  if (elements.dndBadge) {
+    elements.dndBadge.textContent = !dndGranted
+      ? "待授权"
+      : dnd.enabled
+        ? "已开启"
+        : "已就绪";
+    elements.dndBadge.classList.toggle("ready", dndGranted && dnd.enabled);
+  }
+  if (elements.dndPermBox) {
+    elements.dndPermBox.classList.toggle("is-granted", dndGranted);
+  }
+  if (elements.dndPermText) {
+    elements.dndPermText.textContent = dndGranted
+      ? "已获得系统「勿扰模式」控制权限"
+      : "需要授予「勿扰模式访问权限」才能自动切换";
+  }
+  if (elements.dndPermBtn) {
+    elements.dndPermBtn.classList.toggle("hidden", dndGranted);
+  }
+  if (elements.dndToggle) {
+    const active = dndGranted && dnd.enabled;
+    elements.dndToggle.classList.toggle("is-on", active);
+    elements.dndToggle.setAttribute("aria-checked", active ? "true" : "false");
+  }
+  if (elements.dndSwitchSub) {
+    elements.dndSwitchSub.textContent = `课前 ${dnd.leadMinutes >= 5 ? 5 : 1} 分钟开启，下课自动恢复`;
+  }
+  syncChip(elements.dndOptExams, dnd.includeExams !== false);
+  syncChip(elements.dndOptLead5, dnd.leadMinutes >= 5);
+
+  if (elements.mineWearableSummary) {
+    if (wearable.enabled) {
+      const types = [
+        wearable.courses !== false ? "上课" : "",
+        wearable.exams !== false ? "考试" : "",
+        wearable.tasks !== false ? "DDL" : "",
+      ].filter(Boolean);
+      elements.mineWearableSummary.textContent = types.length
+        ? `已开启 · 同步${types.join("/")}到手表或手环`
+        : "已开启 · 暂未勾选转发提醒类型";
+    } else {
+      elements.mineWearableSummary.textContent = "未开启 · 适配手环与运动健康类穿戴设备";
+    }
+  }
+  if (elements.mineDndSummary) {
+    const lead = dnd.leadMinutes >= 5 ? 5 : 1;
+    elements.mineDndSummary.textContent = !dndGranted
+      ? "待授权 · 授权后支持自动或单节勿扰"
+      : dnd.enabled
+        ? `全局已开启 · 课前 ${lead} 分钟自动静音，下课恢复`
+        : "全局未开启 · 提醒消息提供「本节勿扰」按钮";
+  }
+  if (elements.dndSingleTip) {
+    elements.dndSingleTip.textContent =
+      dndGranted && dnd.enabled
+        ? "已开启全局上课自动勿扰，上课提醒消息中的「本节勿扰」快捷按钮将自动隐藏，避免重复操作。"
+        : "全局自动勿扰关闭时，每条上课提醒通知会附带「本节勿扰」按钮，点击后仅对本节课开启勿扰并在下课铃后自动恢复。";
+  }
+}
+
+function refreshNativeAutomationStatus({ pushLocalIfEmpty = true } = {}) {
+  const api = window.GDUTSchedule;
+  if (!api?.getAutomationStatus) {
+    renderAutomationUI();
+    return;
+  }
+  try {
+    const raw = JSON.parse(api.getAutomationStatus() || "{}");
+    const nativeWear = raw?.wearable || {};
+    const nativeDnd = raw?.dnd || {};
+    state.automationSettings.dnd.granted = Boolean(nativeDnd.granted);
+    if (pushLocalIfEmpty) {
+      api.setWearableConfig?.(JSON.stringify(state.automationSettings.wearable));
+      api.setAutoDndConfig?.(JSON.stringify(state.automationSettings.dnd));
+    } else if (typeof nativeWear.enabled === "boolean") {
+      state.automationSettings.wearable.enabled = Boolean(nativeWear.enabled);
+    }
+  } catch {
+    // Ignore malformed native status.
+  }
+  renderAutomationUI();
+}
+
+function openBackupImportConfirm(parsed, { source = "file" } = {}) {
+  pendingParsedBackup = parsed;
+  if (elements.backupImportDialogTitle) {
+    elements.backupImportDialogTitle.textContent = "确认导入备份恢复？";
+  }
+  elements.backupSourcesPanel?.classList.add("hidden");
+  elements.backupConfirmPanel?.classList.remove("hidden");
+  if (elements.backupImportMeta) {
+    const exportedText = parsed.exportedAt
+      ? new Date(parsed.exportedAt).toLocaleString("zh-CN")
+      : "未知时间";
+    elements.backupImportMeta.textContent =
+      source === "clipboard"
+        ? `检测到剪贴板中的广工课表备份（导出于 ${exportedText}），是否立即导入恢复？`
+        : source === "download"
+          ? `检测到手机 Download 目录中的备份（导出于 ${exportedText}），确认恢复将覆盖本地设置：`
+          : `检测到有效的广工课表备份文件（导出于 ${exportedText}），确认恢复将覆盖本地个人设置并重新安排提醒：`;
+  }
+  if (elements.backupImportSummary) {
+    const s = parsed.summary;
+    elements.backupImportSummary.innerHTML = [
+      `• 课程数据：${s.schoolCourseCount} 条学校排课 · ${s.customCourseCount} 门自定义课（隐藏 ${s.hiddenCourseCount} 条）`,
+      `• 日程与考试：${s.examCount} 场考试 · ${s.taskCount} 项 DDL（${s.pendingTaskCount} 项待办）`,
+      `• 成绩记录：${s.gradeCount} 门课程成绩`,
+      "• 提醒节奏、穿戴转发、上课自动勿扰与外观偏好",
+    ].join("<br>");
+  }
+  if (elements.backupImportPickFile) {
+    elements.backupImportPickFile.classList.toggle("hidden", source !== "clipboard");
+  }
+  openDialog(elements.backupImportDialog);
+}
+
+function readClipboardBackupCandidate() {
+  const raw = window.GDUTSchedule?.readClipboardText?.();
+  if (!raw || !raw.includes("gdut-schedule")) return null;
+  try {
+    return parseBackupPayload(raw);
+  } catch {
+    return null;
+  }
+}
+
+function readDownloadBackupEntries() {
+  try {
+    const raw = window.GDUTSchedule?.listDownloadBackups?.();
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function refreshBackupAutoBanner() {
+  if (!elements.backupAutoBanner) return;
+  const dlEntries = readDownloadBackupEntries();
+  if (!dlEntries.length) {
+    elements.backupAutoBanner.classList.add("hidden");
+    return;
+  }
+  if (elements.backupAutoBannerText) {
+    elements.backupAutoBannerText.textContent =
+      dlEntries.length > 1
+        ? `已在 Download 目录发现 ${dlEntries.length} 个备份文件（最新：${dlEntries[0].name}）`
+        : `已在 Download 目录发现 ${dlEntries[0].name}`;
+  }
+  elements.backupAutoBanner.classList.remove("hidden");
+}
+
+function openBackupSourcesModal() {
+  pendingParsedBackup = null;
+  if (elements.backupImportDialogTitle) {
+    elements.backupImportDialogTitle.textContent = "选择备份恢复来源";
+  }
+  elements.backupSourcesPanel?.classList.remove("hidden");
+  elements.backupConfirmPanel?.classList.add("hidden");
+  if (elements.backupManualText) elements.backupManualText.value = "";
+
+  const clipCandidate = readClipboardBackupCandidate();
+  if (elements.backupSourceClip) {
+    if (clipCandidate) {
+      const s = clipCandidate.summary;
+      elements.backupSourceClip.innerHTML = `
+        <div class="backup-source-copy">
+          <strong>📋 剪贴板已检测到备份</strong>
+          <span>${s.courseCount} 门课 · ${s.examCount + s.taskCount} 项日程 · ${s.gradeCount} 门成绩</span>
+        </div>
+        <button id="backup-clip-preview-btn" class="backup-auto-btn" type="button">一键恢复</button>
+      `;
+      elements.backupSourceClip.classList.remove("hidden");
+      elements.backupSourceClip
+        .querySelector("#backup-clip-preview-btn")
+        ?.addEventListener("click", () => {
+          openBackupImportConfirm(clipCandidate, { source: "clipboard" });
+        });
+    } else {
+      elements.backupSourceClip.classList.add("hidden");
+      elements.backupSourceClip.innerHTML = "";
+    }
+  }
+
+  const dlEntries = readDownloadBackupEntries();
+  if (elements.backupSourceDownloads) {
+    if (dlEntries.length) {
+      elements.backupSourceDownloads.innerHTML = dlEntries
+        .map((entry, idx) => {
+          const dateLabel = entry.modifiedAt
+            ? new Date(entry.modifiedAt).toLocaleString("zh-CN")
+            : "手机 Download 目录";
+          return `<div class="backup-source-card">
+            <div class="backup-source-copy">
+              <strong>📁 ${escapeHtml(entry.name)}</strong>
+              <span>${escapeHtml(dateLabel)}</span>
+            </div>
+            <button class="quiet-button backup-dl-btn" type="button" data-dl-idx="${idx}">导入</button>
+          </div>`;
+        })
+        .join("");
+      elements.backupSourceDownloads.querySelectorAll("[data-dl-idx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = dlEntries[Number(btn.dataset.dlIdx)];
+          if (!item?.uri || !window.GDUTSchedule?.readDownloadBackup) return;
+          pendingBackupImportRequestId = `backup-${Date.now()}`;
+          const ok = window.GDUTSchedule.readDownloadBackup(item.uri, pendingBackupImportRequestId);
+          if (!ok) {
+            pendingBackupImportRequestId = "";
+            toast("读取下载目录备份失败");
+          }
+        });
+      });
+    } else {
+      elements.backupSourceDownloads.innerHTML = "";
+    }
+  }
+
+  openDialog(elements.backupImportDialog);
+}
+
+function openBackupFilePicker() {
+  if (window.GDUTSchedule?.importBackupFile) {
+    pendingBackupImportRequestId = `backup-${Date.now()}`;
+    const ok = window.GDUTSchedule.importBackupFile(pendingBackupImportRequestId);
+    if (!ok) {
+      pendingBackupImportRequestId = "";
+      toast("无法打开文件选择器");
+    }
+    return;
+  }
+  if (elements.backupFileInput) {
+    elements.backupFileInput.value = "";
+    elements.backupFileInput.click();
+  }
+}
+
+function buildCurrentBackupJson() {
+  loadExamState();
+  loadGradeState();
+  ensureTasksLoaded();
+  const rawMonday = state.anchor?.monday;
+  const anchorMonday =
+    rawMonday instanceof Date
+      ? rawMonday
+      : rawMonday
+        ? new Date(rawMonday)
+        : null;
+  const payload = buildBackupPayload({
+    semester: state.semester || SEMESTER,
+    rawSchoolCourses: serializeCourses(state.schoolCourses),
+    anchor:
+      anchorMonday && !Number.isNaN(anchorMonday.getTime())
+        ? { week: state.anchor.week, monday: localDateKey(anchorMonday) }
+        : null,
+    fetchedAt: state.fetchedAt,
+    customCourseRules: state.customCourseRules,
+    hiddenSchoolCourses: state.hiddenSchoolCourses,
+    officialExams: state.officialExams,
+    customExams: state.customExams,
+    examFetchedAt: state.examFetchedAt,
+    tasks: state.tasks,
+    grades: state.grades,
+    gradeFetchedAt: state.gradeFetchedAt,
+    reminderSettings: state.reminderSettings,
+    automationSettings: {
+      wearable: state.automationSettings.wearable,
+      dnd: {
+        enabled: state.automationSettings.dnd.enabled,
+        includeExams: state.automationSettings.dnd.includeExams,
+        leadMinutes: state.automationSettings.dnd.leadMinutes,
+      },
+    },
+    courseNotes: state.courseNotes || {},
+    themeMode: state.themeMode,
+    weekendMode: state.weekendMode,
+  });
+  return JSON.stringify(payload, null, 2);
+}
+
+function handleParsedBackupText(rawText) {
+  try {
+    const parsed = parseBackupPayload(rawText);
+    openBackupImportConfirm(parsed, { source: "file" });
+  } catch (error) {
+    toast(error?.message || "备份文件格式无效");
+  }
+}
+
+function applyRestoredBackup(parsed) {
+  if (!parsed?.data) return;
+  loadExamState();
+  loadGradeState();
+  ensureTasksLoaded();
+  const d = parsed.data;
+  if (Array.isArray(d.rawSchoolCourses)) {
+    state.schoolCourses = normalizeCourses(d.rawSchoolCourses);
+    state.fetchedAt = d.fetchedAt || null;
+  }
+  if (typeof d.semester === "string" && /^\d{6}$/.test(d.semester)) {
+    state.semester = d.semester;
+  }
+  if (d.anchor?.monday && Number(d.anchor?.week) > 0) {
+    const restoredMonday = parseDateKey(d.anchor.monday) || new Date(d.anchor.monday);
+    if (restoredMonday && !Number.isNaN(restoredMonday.getTime())) {
+      state.anchor = { week: Number(d.anchor.week), monday: restoredMonday };
+    }
+  }
+  state.customCourseRules = (Array.isArray(d.customCourseRules) ? d.customCourseRules : [])
+    .map(normalizeCustomRule)
+    .filter(Boolean);
+  state.hiddenSchoolCourses = (Array.isArray(d.hiddenSchoolCourses) ? d.hiddenSchoolCourses : [])
+    .map(normalizeHiddenCourse)
+    .filter(Boolean);
+  state.hasSynced = state.schoolCourses.length > 0 || state.customCourseRules.length > 0;
+
+  if (Array.isArray(d.officialExams)) {
+    state.officialExams = normalizeExams(d.officialExams, new Date());
+    state.examFetchedAt = d.examFetchedAt ?? null;
+    state.examHasSynced = d.officialExams.length > 0 || Boolean(d.examFetchedAt);
+  }
+  state.customExams = normalizeCustomExams(Array.isArray(d.customExams) ? d.customExams : [], new Date());
+  state.tasks = normalizeTasks(Array.isArray(d.tasks) ? d.tasks : []).map((t) => ({
+    ...t,
+    pinnedToIsland: false,
+  }));
+  state.tasksLoaded = true;
+
+  if (Array.isArray(d.grades)) {
+    state.grades = normalizeGrades(d.grades);
+    state.gradeFetchedAt = d.gradeFetchedAt ?? null;
+    state.gradeHasSynced = d.grades.length > 0 || Boolean(d.gradeFetchedAt);
+  }
+
+  if (d.reminderSettings && typeof d.reminderSettings === "object") {
+    state.reminderSettings = normalizeReminderSettings(d.reminderSettings);
+    safeStorageSet(REMINDER_STORAGE_KEY, JSON.stringify(state.reminderSettings));
+  }
+  if (d.automationSettings && typeof d.automationSettings === "object") {
+    state.automationSettings = {
+      wearable: {
+        ...DEFAULT_AUTOMATION_SETTINGS.wearable,
+        ...(d.automationSettings.wearable || {}),
+      },
+      dnd: {
+        ...DEFAULT_AUTOMATION_SETTINGS.dnd,
+        ...(d.automationSettings.dnd || {}),
+        granted: state.automationSettings.dnd.granted,
+      },
+    };
+    saveAutomationSettings();
+    window.GDUTSchedule?.setWearableConfig?.(JSON.stringify(state.automationSettings.wearable));
+    window.GDUTSchedule?.setAutoDndConfig?.(JSON.stringify(state.automationSettings.dnd));
+  }
+  if (d.themeMode) {
+    applyThemeMode(d.themeMode, { persist: true });
+  }
+  if (d.weekendMode) {
+    state.weekendMode = d.weekendMode;
+    safeStorageSet(WEEKEND_STORAGE_KEY, d.weekendMode);
+  }
+  if (d.courseNotes && typeof d.courseNotes === "object") {
+    state.courseNotes = normalizeCourseNotes(d.courseNotes);
+    safeStorageSet(COURSE_NOTES_STORAGE_KEY, JSON.stringify(state.courseNotes));
+  }
+
+  state.selectedWeek = null;
+  saveState();
+  saveExamState();
+  saveGradeState();
+  safeStorageSet(TASKS_STORAGE_KEY, JSON.stringify(state.tasks));
+  state.exams = mergeExamLists(state.officialExams, state.customExams, new Date());
+  render();
+  renderExams();
+  renderGrades();
+  renderTasks();
+  renderCustomSchedule();
+  renderPersonalize();
+  updateScheduleSubTabBadges();
+  renderAutomationUI();
+  syncMineDataSummary();
+  syncFocusSchedule();
+  toast("全部数据已恢复，课表、考试、成绩与提醒已更新");
+}
+
+function initMinePhase1Features() {
+  loadAutomationSettings();
+  refreshNativeAutomationStatus({ pushLocalIfEmpty: true });
+  syncMineDataSummary();
+
+  for (const trigger of document.querySelectorAll(".mine-accordion-trigger")) {
+    trigger.addEventListener("click", () => {
+      const card = trigger.closest(".mine-accordion");
+      if (!card) return;
+      const open = card.classList.toggle("is-open");
+      trigger.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+
+  // Theme & calendar summary hooks
+  elements.themeControl?.addEventListener("click", () => {
+    window.setTimeout(syncMineDataSummary, 0);
+  });
+
+  // Wearable relay handlers
+  elements.wearableToggle?.addEventListener("click", () => {
+    state.automationSettings.wearable.enabled = !state.automationSettings.wearable.enabled;
+    saveAutomationSettings();
+    window.GDUTSchedule?.setWearableConfig?.(JSON.stringify(state.automationSettings.wearable));
+    renderAutomationUI();
+    toast(state.automationSettings.wearable.enabled ? "已开启手表/手环转发" : "已关闭手表/手环转发");
+  });
+  const bindWearChip = (el, key) => {
+    el?.addEventListener("click", () => {
+      state.automationSettings.wearable[key] = !state.automationSettings.wearable[key];
+      saveAutomationSettings();
+      window.GDUTSchedule?.setWearableConfig?.(JSON.stringify(state.automationSettings.wearable));
+      renderAutomationUI();
+    });
+  };
+  bindWearChip(elements.wearableOptCourses, "courses");
+  bindWearChip(elements.wearableOptExams, "exams");
+  bindWearChip(elements.wearableOptTasks, "tasks");
+  elements.wearableTestBtn?.addEventListener("click", () => {
+    if (!window.GDUTSchedule?.sendWearableTest) {
+      toast("请在 Android 设备上测试手表/手环转发");
+      return;
+    }
+    const res = window.GDUTSchedule.sendWearableTest();
+    if (res === "no_permission") {
+      toast("请先开启本 App 通知权限，否则手机和手表都收不到提醒");
+      window.GDUTSchedule.requestNotificationPermission?.();
+    } else if (res === "ok") {
+      toast("已发送标准测试通知；若手机亮屏时手表不震动，可点右侧「5秒息屏测试」");
+    } else {
+      toast("发送失败，请检查系统通知权限");
+    }
+  });
+  elements.wearableDelayTestBtn?.addEventListener("click", () => {
+    if (!window.GDUTSchedule?.sendWearableDelayedTest) {
+      toast("请在 Android 设备上测试息屏推送");
+      return;
+    }
+    const res = window.GDUTSchedule.sendWearableDelayedTest();
+    if (res === "no_permission") {
+      toast("请先开启本 App 通知权限，否则手机和手表都收不到提醒");
+      window.GDUTSchedule.requestNotificationPermission?.();
+    } else if (res === "ok") {
+      toast("将在 5 秒后发送测试通知，请立刻锁屏等待手表震动");
+    } else {
+      toast("发送失败，请检查系统通知权限");
+    }
+  });
+  elements.wearableGuideBtn?.addEventListener("click", () => {
+    elements.wearableGuideBox?.classList.toggle("hidden");
+  });
+
+  // Auto-DND handlers
+  elements.dndPermBtn?.addEventListener("click", () => {
+    if (window.GDUTSchedule?.openDndSettings) {
+      window.GDUTSchedule.openDndSettings();
+      toast("请在系统设置中勾选「广工课表」后返回");
+    } else {
+      toast("请在 Android 手机上授予勿扰模式控制权限");
+    }
+  });
+  elements.dndToggle?.addEventListener("click", () => {
+    const hasNative = Boolean(window.GDUTSchedule?.getAutomationStatus);
+    if (hasNative && !state.automationSettings.dnd.granted) {
+      toast("请先点上方「去授权」开启勿扰权限");
+      window.GDUTSchedule?.openDndSettings?.();
+      return;
+    }
+    state.automationSettings.dnd.enabled = !state.automationSettings.dnd.enabled;
+    saveAutomationSettings();
+    window.GDUTSchedule?.setAutoDndConfig?.(JSON.stringify(state.automationSettings.dnd));
+    syncAutoDndSchedule();
+    renderAutomationUI();
+    toast(state.automationSettings.dnd.enabled ? "已开启上课自动勿扰" : "已关闭上课自动勿扰");
+  });
+  elements.dndOptExams?.addEventListener("click", () => {
+    state.automationSettings.dnd.includeExams = !state.automationSettings.dnd.includeExams;
+    saveAutomationSettings();
+    window.GDUTSchedule?.setAutoDndConfig?.(JSON.stringify(state.automationSettings.dnd));
+    syncAutoDndSchedule();
+    renderAutomationUI();
+  });
+  elements.dndOptLead5?.addEventListener("click", () => {
+    state.automationSettings.dnd.leadMinutes =
+      state.automationSettings.dnd.leadMinutes >= 5 ? 1 : 5;
+    saveAutomationSettings();
+    window.GDUTSchedule?.setAutoDndConfig?.(JSON.stringify(state.automationSettings.dnd));
+    syncAutoDndSchedule();
+    renderAutomationUI();
+  });
+
+  window.addEventListener("focus", () => {
+    refreshNativeAutomationStatus({ pushLocalIfEmpty: false });
+    refreshBackupAutoBanner();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      refreshNativeAutomationStatus({ pushLocalIfEmpty: false });
+      refreshBackupAutoBanner();
+    }
+  });
+  refreshBackupAutoBanner();
+
+  // Backup export & import handlers
+  window.addEventListener("gdut-backup-export", (event) => {
+    const detail = event?.detail || {};
+    if (pendingBackupExportRequestId && detail.requestId !== pendingBackupExportRequestId) {
+      return;
+    }
+    pendingBackupExportRequestId = "";
+    const ok = Boolean(detail.success ?? detail.ok);
+    const text = detail.text ?? detail.data ?? "";
+    const errMsg = detail.message ?? detail.error ?? "";
+    if (ok) {
+      toast(text || "备份文件已保存成功");
+      refreshBackupAutoBanner();
+    } else {
+      toast(errMsg || "导出备份失败");
+    }
+  });
+
+  elements.backupExportBtn?.addEventListener("click", () => {
+    if (pendingBackupExportRequestId) return;
+    try {
+      const content = buildCurrentBackupJson();
+      const stamp = localDateKey(new Date()).replace(/-/g, "");
+      const filename = `gdut-schedule-backup-${stamp}.json`;
+      if (window.GDUTSchedule?.exportBackupFile) {
+        pendingBackupExportRequestId = `backup-export-${Date.now()}`;
+        const ok = window.GDUTSchedule.exportBackupFile(
+          filename,
+          content,
+          pendingBackupExportRequestId,
+        );
+        if (!ok) {
+          pendingBackupExportRequestId = "";
+          toast("导出备份失败，请检查存储空间后重试");
+        }
+      } else {
+        const blob = new Blob([content], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.click();
+        URL.revokeObjectURL(url);
+        toast(`已导出 ${filename}`);
+      }
+    } catch (error) {
+      pendingBackupExportRequestId = "";
+      toast(`导出备份出错：${error?.message || "未知错误"}`);
+    }
+  });
+
+  window.addEventListener("gdut-backup-import", (event) => {
+    const detail = event?.detail || {};
+    if (pendingBackupImportRequestId && detail.requestId !== pendingBackupImportRequestId) {
+      return;
+    }
+    pendingBackupImportRequestId = "";
+    const ok = Boolean(detail.success ?? detail.ok);
+    const text = detail.text ?? detail.data ?? "";
+    const errMsg = detail.message ?? detail.error ?? "";
+    if (!ok) {
+      if (errMsg && !errMsg.includes("取消")) {
+        toast(errMsg);
+      }
+      return;
+    }
+    handleParsedBackupText(text);
+  });
+
+  elements.backupImportBtn?.addEventListener("click", openBackupSourcesModal);
+  elements.backupAutoBannerBtn?.addEventListener("click", openBackupSourcesModal);
+  elements.backupSourcePickFile?.addEventListener("click", openBackupFilePicker);
+  elements.backupManualParseBtn?.addEventListener("click", () => {
+    const raw = elements.backupManualText?.value || "";
+    if (!raw.trim()) {
+      toast("请先粘贴备份 JSON 文本");
+      return;
+    }
+    handleParsedBackupText(raw);
+  });
+
+  elements.backupImportPickFile?.addEventListener("click", () => {
+    pendingParsedBackup = null;
+    closeDialog(elements.backupImportDialog);
+    openBackupFilePicker();
+  });
+
+  elements.backupFileInput?.addEventListener("change", () => {
+    const file = elements.backupFileInput.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => handleParsedBackupText(String(reader.result || ""));
+    reader.onerror = () => toast("读取备份文件失败");
+    reader.readAsText(file, "utf-8");
+  });
+
+  const closeBackupDialog = () => {
+    pendingParsedBackup = null;
+    closeDialog(elements.backupImportDialog);
+  };
+  elements.closeBackupImportDialog?.addEventListener("click", closeBackupDialog);
+  elements.backupImportCancel?.addEventListener("click", closeBackupDialog);
+  elements.backupImportDialog?.addEventListener("click", (event) => {
+    if (event.target === elements.backupImportDialog) closeBackupDialog();
+  });
+  elements.backupImportConfirm?.addEventListener("click", () => {
+    const target = pendingParsedBackup;
+    closeBackupDialog();
+    if (target) applyRestoredBackup(target);
+  });
+
+  // On a fresh/empty install, automatically detect valid backup text in clipboard.
+  window.setTimeout(() => {
+    loadExamState();
+    loadGradeState();
+    ensureTasksLoaded();
+    const isFreshEmpty =
+      !state.courses.length &&
+      !state.customCourseRules.length &&
+      !state.exams.length &&
+      !state.grades.length &&
+      !state.tasks.length &&
+      !state.customExams.length &&
+      document.querySelectorAll(".dialog-backdrop:not(.hidden)").length === 0;
+    if (!isFreshEmpty) return;
+    const clipCandidate = readClipboardBackupCandidate();
+    if (clipCandidate) {
+      openBackupImportConfirm(clipCandidate, { source: "clipboard" });
+    }
+  }, 1200);
+}
+
+function partnerBlockMarkup(course, options = {}) {
+  const span = Math.max(1, Number(course.endPeriod || course.startPeriod) - Number(course.startPeriod) + 1);
+  const partnerName = state.partnerSchedule?.label || "TA";
+  const title = course.name || `${partnerName} 有课`;
+  const meta = course.room ? `${partnerName} · ${course.room}` : partnerName;
+  const label = `${partnerName} · ${title}${course.room ? `（${course.room}）` : ""} · 第${course.startPeriod}-${course.endPeriod}节`;
+  const stacked = Number.isInteger(options.stackIndex);
+  const stackMeta = stackCardMeta(options.stackIndex, options.stackSize, "partner", title);
+  return `<button class="course-block partner-course${stackMeta.className}" type="button" data-start-period="${course.startPeriod}" data-end-period="${course.endPeriod}" data-period-count="${span}"${stackMeta.attrs || ' tabindex="0"'} data-partner-label="${escapeHtml(label)}">
+    ${stacked ? `<span class="stack-kind-badge partner-stack-kind">${escapeHtml(partnerName)}</span>` : ""}
+    <strong>${escapeHtml(title)}</strong>
+    <span>${escapeHtml(meta)}</span>
+  </button>`;
+}
+
+function initKeyboardDockGuard() {
+  window.addEventListener("gdut-keyboard-change", (event) => {
+    document.body.classList.toggle("is-keyboard-open", Boolean(event?.detail?.open));
+  });
+
+  const isTextInputEl = (el) => {
+    if (!el || !el.matches) return false;
+    return el.matches('input:not([type]), input[type="search"], input[type="text"], input[type="number"], input[type="url"], input[type="email"], input[type="tel"], input[type="password"], textarea');
+  };
+
+  document.addEventListener("focusin", (event) => {
+    const target = event.target;
+    if (isTextInputEl(target)) {
+      document.body.classList.add("is-keyboard-open");
+      if (target.closest && target.closest(".dialog")) {
+        window.setTimeout(() => {
+          if (document.activeElement === target && typeof target.scrollIntoView === "function") {
+            target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          }
+        }, 280);
+      }
+    }
+  });
+  document.addEventListener("focusout", () => {
+    window.setTimeout(() => {
+      if (!isTextInputEl(document.activeElement)) {
+        document.body.classList.remove("is-keyboard-open");
+      }
+    }, 120);
+  });
+
+  if (window.visualViewport) {
+    let baseViewportHeight = window.visualViewport.height;
+    window.visualViewport.addEventListener("resize", () => {
+      const h = window.visualViewport.height;
+      if (h > baseViewportHeight) baseViewportHeight = h;
+      const keyboardLikelyOpen = baseViewportHeight - h > 140;
+      if (keyboardLikelyOpen) {
+        document.body.classList.add("is-keyboard-open");
+      } else if (!isTextInputEl(document.activeElement)) {
+        document.body.classList.remove("is-keyboard-open");
+      }
+    });
+  }
+}
+
+function loadPartnerScheduleFromStorage() {
+  try {
+    const raw = localStorage.getItem(PARTNER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const hasCourses = Array.isArray(parsed?.courses) && parsed.courses.length > 0;
+    const hasExams = Array.isArray(parsed?.exams) && parsed.exams.length > 0;
+    if (!parsed || (!hasCourses && !hasExams)) return null;
+    return {
+      ...parsed,
+      courses: Array.isArray(parsed.courses) ? parsed.courses : [],
+      exams: Array.isArray(parsed.exams) ? parsed.exams : [],
+      color: PARTNER_COLORS.includes(parsed.color) ? parsed.color : "rose",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function applyPartnerColorTheme(color) {
+  const next = PARTNER_COLORS.includes(color) ? color : "rose";
+  document.documentElement.dataset.partnerColor = next;
+  for (const btn of elements.partnerColorSwatches?.querySelectorAll("[data-partner-swatch]") || []) {
+    const selected = btn.dataset.partnerSwatch === next;
+    btn.classList.toggle("is-selected", selected);
+    btn.setAttribute("aria-checked", selected ? "true" : "false");
+    btn.textContent = selected ? "✓" : "";
+  }
+}
+
+function renderPartnerControls(weekCourses, days) {
+  const hasPartnerCourses = Boolean(state.partnerSchedule?.courses?.length);
+  const partnerLabel = state.partnerSchedule?.label || "TA";
+  applyPartnerColorTheme(state.partnerSchedule?.color || "rose");
+
+  elements.partnerToggleBtn?.classList.toggle(
+    "is-active",
+    hasPartnerCourses && state.partnerMode !== "me",
+  );
+  if (elements.partnerToggleBtn) {
+    elements.partnerToggleBtn.textContent = hasPartnerCourses
+      ? `${partnerLabel} · 对比`
+      : "好友 / TA";
+  }
+  elements.partnerBar?.classList.toggle("hidden", !hasPartnerCourses);
+  for (const btn of elements.partnerModeSeg?.querySelectorAll("[data-partner-mode]") || []) {
+    const active = btn.dataset.partnerMode === state.partnerMode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+    if (btn.dataset.partnerMode === "ta") {
+      btn.textContent = `仅看 ${partnerLabel}`;
+    }
+  }
+  if (!elements.partnerFreeBanner) return;
+  if (!hasPartnerCourses || state.partnerMode !== "compare") {
+    elements.partnerFreeBanner.classList.add("hidden");
+    return;
+  }
+  const todayDay = days.find((d) => d.isToday) || days[0];
+  const weekday = todayDay ? (days.indexOf(todayDay) + 1) : 1;
+  const partnerWeekCourses = (state.partnerSchedule.courses || []).filter(
+    (item) => Number(item.week) === Number(state.selectedWeek),
+  );
+  const weekExams = examsForDays(state.exams, days);
+  const dayExamBlocks = todayDay
+    ? examGridEntries(
+        weekExams.filter((exam) => exam.date === todayDay.dateKey),
+      ).map((entry) => ({
+        weekday,
+        startPeriod: entry.range.startPeriod,
+        endPeriod: entry.range.endPeriod,
+      }))
+    : [];
+  const freeBlocks = computeMutualFreeBlocks(
+    [...weekCourses, ...dayExamBlocks],
+    partnerWeekCourses,
+    weekday,
+  );
+  const badgeLabel = todayDay ? (todayDay.isToday ? "今日空闲" : `${todayDay.day}空闲`) : "共同空闲";
+  elements.partnerFreeBanner.innerHTML = `<div class="partner-free-strip">
+    <span class="partner-free-badge">${escapeHtml(badgeLabel)}</span>
+    ${
+      freeBlocks.length
+        ? freeBlocks
+            .map(
+              (b) =>
+                `<span class="partner-free-chip"><strong>${escapeHtml(b.label)}</strong><small>${escapeHtml(b.clock)}</small></span>`,
+            )
+            .join("")
+        : `<span class="partner-free-chip is-empty">当日暂无共同整段空闲</span>`
+    }
+  </div>`;
+  elements.partnerFreeBanner.classList.remove("hidden");
+}
+
+let partnerDraftColor = "rose";
+let partnerShareIncludeCourses = true;
+let partnerShareIncludeExams = true;
+
+function syncPartnerShareScopeButtons() {
+  if (elements.partnerShareCourses) {
+    elements.partnerShareCourses.classList.toggle("is-on", partnerShareIncludeCourses);
+    elements.partnerShareCourses.setAttribute("aria-pressed", String(partnerShareIncludeCourses));
+    const lbl = elements.partnerShareCourses.querySelector("span:first-child");
+    if (lbl) lbl.textContent = `分享课表 (${state.courses?.length || 0})`;
+    const chk = elements.partnerShareCourses.querySelector(".partner-scope-check");
+    if (chk) chk.textContent = partnerShareIncludeCourses ? "✓" : "";
+  }
+  if (elements.partnerShareExams) {
+    elements.partnerShareExams.classList.toggle("is-on", partnerShareIncludeExams);
+    elements.partnerShareExams.setAttribute("aria-pressed", String(partnerShareIncludeExams));
+    const lbl = elements.partnerShareExams.querySelector("span:first-child");
+    if (lbl) lbl.textContent = `分享考试 (${state.exams?.length || 0})`;
+    const chk = elements.partnerShareExams.querySelector(".partner-scope-check");
+    if (chk) chk.textContent = partnerShareIncludeExams ? "✓" : "";
+  }
+}
+
+function openPartnerShareModal() {
+  if (!elements.partnerShareDialog) return;
+  loadExamState();
+  if (elements.partnerImportError) elements.partnerImportError.textContent = "";
+  if (elements.partnerCodeInput) elements.partnerCodeInput.value = "";
+  if (elements.partnerNameInput) {
+    elements.partnerNameInput.value = state.partnerSchedule?.label || "TA";
+  }
+  partnerDraftColor = state.partnerSchedule?.color || "rose";
+  applyPartnerColorTheme(partnerDraftColor);
+  syncPartnerShareScopeButtons();
+  const hasAnyPartner = Boolean(
+    state.partnerSchedule?.courses?.length || state.partnerSchedule?.exams?.length,
+  );
+  elements.partnerRemoveBtn?.classList.toggle("hidden", !hasAnyPartner);
+  openDialog(elements.partnerShareDialog);
+}
+
+function initPartnerScheduleFeatures() {
+  appActions.openPartnerShareModal = openPartnerShareModal;
+  state.partnerSchedule = loadPartnerScheduleFromStorage();
+  if (state.partnerSchedule?.courses?.length) {
+    state.partnerMode = "compare";
+  }
+  applyPartnerColorTheme(state.partnerSchedule?.color || "rose");
+
+  elements.partnerToggleBtn?.addEventListener("click", () => {
+    if (!state.partnerSchedule?.courses?.length) {
+      openPartnerShareModal();
+      return;
+    }
+    state.partnerMode = state.partnerMode === "compare" ? "me" : "compare";
+    render();
+  });
+
+  elements.partnerModeSeg?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-partner-mode]");
+    if (!btn) return;
+    state.partnerMode = btn.dataset.partnerMode || "me";
+    render();
+  });
+
+  elements.partnerManageBtn?.addEventListener("click", openPartnerShareModal);
+  const closePartnerModal = () => {
+    if (elements.partnerCodeInput) elements.partnerCodeInput.value = "";
+    if (elements.partnerImportError) elements.partnerImportError.textContent = "";
+    closeDialog(elements.partnerShareDialog);
+  };
+  elements.closePartnerShare?.addEventListener("click", closePartnerModal);
+  elements.partnerShareDialog?.addEventListener("click", (event) => {
+    if (event.target === elements.partnerShareDialog) closePartnerModal();
+  });
+
+  elements.partnerShareCourses?.addEventListener("click", () => {
+    if (partnerShareIncludeCourses && !partnerShareIncludeExams) {
+      toast("课表和考试至少保留一项");
+      return;
+    }
+    partnerShareIncludeCourses = !partnerShareIncludeCourses;
+    syncPartnerShareScopeButtons();
+  });
+
+  elements.partnerShareExams?.addEventListener("click", () => {
+    if (partnerShareIncludeExams && !partnerShareIncludeCourses) {
+      toast("课表和考试至少保留一项");
+      return;
+    }
+    partnerShareIncludeExams = !partnerShareIncludeExams;
+    syncPartnerShareScopeButtons();
+  });
+
+  elements.partnerColorSwatches?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-partner-swatch]");
+    if (!btn) return;
+    const color = btn.dataset.partnerSwatch || "rose";
+    if (!PARTNER_COLORS.includes(color)) return;
+    partnerDraftColor = color;
+    applyPartnerColorTheme(color);
+    if (state.partnerSchedule) {
+      state.partnerSchedule.color = color;
+      safeStorageSet(PARTNER_STORAGE_KEY, JSON.stringify(state.partnerSchedule));
+      render();
+      renderExams();
+    }
+  });
+
+  elements.partnerPasteCodeBtn?.addEventListener("click", async () => {
+    let text = window.GDUTSchedule?.readClipboardText?.() || "";
+    if (!text && navigator.clipboard?.readText) {
+      try {
+        text = await navigator.clipboard.readText();
+      } catch {
+        text = "";
+      }
+    }
+    if (!text) {
+      toast("剪贴板为空，请长按输入框手动粘贴");
+      return;
+    }
+    if (elements.partnerCodeInput) {
+      elements.partnerCodeInput.value = text;
+    }
+  });
+
+  elements.partnerCopyCodeBtn?.addEventListener("click", async () => {
+    loadExamState();
+    const effectiveCourseCount = partnerShareIncludeCourses
+      ? state.courses?.length || 0
+      : 0;
+    const effectiveExamCount = partnerShareIncludeExams
+      ? state.exams?.length || 0
+      : 0;
+    if (effectiveCourseCount === 0 && effectiveExamCount === 0) {
+      toast("当前勾选的分享范围里暂无数据，请先同步或调整勾选项");
+      return;
+    }
+    const privacy = elements.partnerPrivacyToggle ? elements.partnerPrivacyToggle.checked : true;
+    const code = encodeTimetableShareCode(state.courses, {
+      semester: state.semester || SEMESTER,
+      privacy,
+      exams: state.exams,
+      includeCourses: partnerShareIncludeCourses,
+      includeExams: partnerShareIncludeExams,
+    });
+    let copied = false;
+    try {
+      copied = Boolean(window.GDUTSchedule?.writeClipboardText?.(code));
+    } catch {
+      copied = false;
+    }
+    if (!copied && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(code);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    if (!copied) {
+      try {
+        const helper = document.createElement("textarea");
+        helper.value = code;
+        helper.setAttribute("readonly", "");
+        document.body.appendChild(helper);
+        helper.select();
+        copied = Boolean(document.execCommand("copy"));
+        helper.remove();
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      toast(privacy ? "已复制隐私模式分享码（7天内有效），可直接发给对方" : "已复制完整分享码（7天内有效），可直接发给对方");
+    } else {
+      toast("复制失败，请检查剪贴板权限");
+    }
+  });
+
+  elements.partnerImportBtn?.addEventListener("click", () => {
+    const raw = elements.partnerCodeInput?.value || "";
+    const label = elements.partnerNameInput?.value.trim() || "TA";
+    if (!raw.trim() && state.partnerSchedule) {
+      state.partnerSchedule.label = label;
+      state.partnerSchedule.color = partnerDraftColor;
+      safeStorageSet(PARTNER_STORAGE_KEY, JSON.stringify(state.partnerSchedule));
+      applyPartnerColorTheme(partnerDraftColor);
+      if (elements.partnerImportError) elements.partnerImportError.textContent = "";
+      closePartnerModal();
+      render();
+      renderExams();
+      toast("已更新称呼与标记颜色");
+      return;
+    }
+    try {
+      const decoded = decodeTimetableShareCode(raw);
+      state.partnerSchedule = {
+        label,
+        color: partnerDraftColor,
+        privacy: decoded.privacy,
+        courses: decoded.courses || [],
+        exams: decoded.exams || [],
+        importedAt: Date.now(),
+      };
+      safeStorageSet(PARTNER_STORAGE_KEY, JSON.stringify(state.partnerSchedule));
+      applyPartnerColorTheme(partnerDraftColor);
+      state.partnerMode = state.partnerSchedule.courses.length ? "compare" : "me";
+      if (elements.partnerImportError) elements.partnerImportError.textContent = "";
+      closePartnerModal();
+      render();
+      renderExams();
+      const parts = [];
+      if (state.partnerSchedule.courses.length) parts.push(`${state.partnerSchedule.courses.length} 节课程`);
+      if (state.partnerSchedule.exams.length) parts.push(`${state.partnerSchedule.exams.length} 场考试`);
+      toast(`已导入「${label}」（${parts.join(" · ")}）`);
+    } catch (error) {
+      if (elements.partnerImportError) {
+        elements.partnerImportError.textContent = error?.message || "密钥无效";
+      }
+    }
+  });
+
+  elements.partnerRemoveBtn?.addEventListener("click", () => {
+    state.partnerSchedule = null;
+    state.partnerMode = "me";
+    state.examPartnerFilter = "all";
+    try {
+      localStorage.removeItem(PARTNER_STORAGE_KEY);
+    } catch {}
+    closePartnerModal();
+    render();
+    renderExams();
+    toast("已移除当前导入，恢复单人视图");
+  });
+}
+
+function loadCourseNotesFromStorage() {
+  try {
+    return normalizeCourseNotes(
+      JSON.parse(localStorage.getItem(COURSE_NOTES_STORAGE_KEY) || "{}"),
+    );
+  } catch {
+    return {};
+  }
+}
+
+function loadCreditAuditFromStorage() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CREDIT_AUDIT_STORAGE_KEY) || "null");
+    return raw && typeof raw === "object" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function requestCreditAuditViaBridge() {
+  const api = window.GDUTSchedule;
+  if (!api?.fetchCreditAudit) return null;
+  const requestId = `audit-${Date.now()}`;
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      window.removeEventListener("gdut-credit-audit", listener);
+      reject(new Error("读取培养方案学分超时"));
+    }, 30_000);
+    const listener = (event) => {
+      const detail = event.detail;
+      if (detail?.requestId !== requestId) return;
+      clearTimeout(timeout);
+      window.removeEventListener("gdut-credit-audit", listener);
+      if (detail.success) resolve(detail.text);
+      else reject(new Error(detail.message || "读取培养方案学分失败"));
+    };
+    window.addEventListener("gdut-credit-audit", listener);
+    try {
+      api.fetchCreditAudit(requestId);
+    } catch (err) {
+      clearTimeout(timeout);
+      window.removeEventListener("gdut-credit-audit", listener);
+      reject(err);
+    }
+  });
+}
+
+async function syncCreditAudit() {
+  if (elements.gradeAuditSyncBtn) {
+    elements.gradeAuditSyncBtn.disabled = true;
+    elements.gradeAuditSyncBtn.textContent = "同步中…";
+  }
+  try {
+    const bridge = requestCreditAuditViaBridge();
+    if (!bridge) {
+      throw new Error("请在 Android 安装包内连接学校教务后同步培养方案");
+    }
+    const rawText = await bridge;
+    const parsed = parseCreditAuditResponse(rawText);
+    state.creditAudit = parsed;
+    safeStorageSet(CREDIT_AUDIT_STORAGE_KEY, JSON.stringify(parsed));
+    appActions.renderCreditAudit?.();
+    toast("培养方案学分进度已更新");
+  } catch (err) {
+    toast(err?.message || "读取培养方案失败，请先确认教务登录状态");
+  } finally {
+    if (elements.gradeAuditSyncBtn) {
+      elements.gradeAuditSyncBtn.disabled = false;
+      elements.gradeAuditSyncBtn.textContent = "同步培养方案";
+    }
+  }
+}
+
+function initPhase4Features() {
+  state.courseNotes = loadCourseNotesFromStorage();
+  state.creditAudit = loadCreditAuditFromStorage();
+  appActions.syncCreditAudit = syncCreditAudit;
+
+  // 1. Course personal notes in #course-dialog
+  const saveActiveCourseNote = () => {
+    const courseName = String(state.activeCourseOccurrence?.name || "").trim();
+    if (!courseName || !elements.courseNoteInput) return;
+    const val = elements.courseNoteInput.value.trim().slice(0, 400);
+    if (val) {
+      state.courseNotes[courseName] = val;
+    } else {
+      delete state.courseNotes[courseName];
+    }
+    safeStorageSet(COURSE_NOTES_STORAGE_KEY, JSON.stringify(state.courseNotes));
+    if (elements.courseNoteStatus) {
+      elements.courseNoteStatus.textContent = val ? "已自动保存" : "";
+    }
+  };
+  elements.courseNoteInput?.addEventListener("input", saveActiveCourseNote);
+  elements.courseNoteTemplates?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-note-tpl]");
+    if (!btn || !elements.courseNoteInput) return;
+    const cur = elements.courseNoteInput.value;
+    elements.courseNoteInput.value = (cur ? `${cur}\n` : "") + btn.dataset.noteTpl;
+    saveActiveCourseNote();
+  });
+
+  // 2. Empty classroom query bottom sheet
+  let selectedRoomSlots = new Set(["3-4"]);
+  let roomOnlyFree = true;
+  let lastRoomDayRows = [];
+  let lastInventoryRooms = [];
+  let roomInventoryCache = {};
+  try {
+    roomInventoryCache = JSON.parse(localStorage.getItem(CLASSROOM_CACHE_STORAGE_KEY) || "{}") || {};
+  } catch {
+    roomInventoryCache = {};
+  }
+
+  const renderRoomResults = () => {
+    if (!elements.roomQueryList) return;
+    const filterText = elements.roomFilterInput?.value || "";
+    const result = buildClassroomAvailability({
+      inventoryRooms: lastInventoryRooms,
+      dayRows: lastRoomDayRows,
+      selectedSlotKeys: [...selectedRoomSlots],
+      onlyFree: roomOnlyFree,
+      filterText,
+    });
+    if (elements.roomQueryStatus) {
+      elements.roomQueryStatus.textContent = result.totalCount
+        ? `共识别 ${result.totalCount} 间教室 · 所选时段空闲 ${result.freeCount} 间`
+        : "暂无该教学楼排课数据，请点「查询」同步";
+    }
+    if (!result.rooms.length) {
+      elements.roomQueryList.innerHTML = `<p class="muted room-empty-msg">该筛选条件下暂无匹配教室</p>`;
+      return;
+    }
+    elements.roomQueryList.innerHTML = result.rooms
+      .map(
+        (room) => `<div class="room-card">
+          <div class="room-card-top">
+            <strong>${escapeHtml(room.name)}</strong>
+            <span class="room-badge ${room.isFree ? "is-free" : "is-busy"}">${room.isFree ? "所选时段空闲" : "部分有课"}</span>
+          </div>
+          <div class="room-timeline">
+            ${room.slots
+              .map(
+                (slot) =>
+                  `<span class="room-tl-slot ${slot.busy ? "is-busy" : "is-free"}">${escapeHtml(slot.key)}</span>`,
+              )
+              .join("")}
+          </div>
+        </div>`,
+      )
+      .join("");
+  };
+
+  let roomQuerySeq = 0;
+
+  const queryClassrooms = async () => {
+    const campus = elements.roomCampusInput?.value || "1";
+    const building = elements.roomBuildingInput?.value || "0003";
+    const week = elements.roomWeekInput?.value || "1";
+    const weekday = elements.roomWeekdayInput?.value || "1";
+    const cacheKey = `${state.semester || SEMESTER}:${campus}:${building}`;
+    const cachedInv = roomInventoryCache[cacheKey];
+    const invValid =
+      cachedInv &&
+      Array.isArray(cachedInv.rooms) &&
+      cachedInv.rooms.length > 0 &&
+      Date.now() - Number(cachedInv.savedAt || 0) < 7 * 86_400_000;
+
+    if (!window.GDUTSchedule?.fetchClassrooms) {
+      if (elements.roomQueryStatus) {
+        elements.roomQueryStatus.textContent = "请在 Android 安装包内连接学校教务后查询实时空教室。";
+      }
+      return;
+    }
+    const mySeq = ++roomQuerySeq;
+    if (elements.roomQueryRefresh) {
+      elements.roomQueryRefresh.disabled = true;
+      elements.roomQueryRefresh.textContent = "查询中…";
+    }
+    if (elements.roomQueryStatus) {
+      elements.roomQueryStatus.textContent = "正在读取教务全校课表反推空教室…";
+    }
+    const requestId = `rooms-${Date.now() * 100 + (mySeq % 100)}`;
+    try {
+      const payloadText = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          window.removeEventListener("gdut-classrooms", onRooms);
+          reject(new Error("空教室查询超时，请重试"));
+        }, 35_000);
+        const onRooms = (event) => {
+          const detail = event.detail;
+          if (detail?.requestId !== requestId) return;
+          clearTimeout(timer);
+          window.removeEventListener("gdut-classrooms", onRooms);
+          if (detail.success) resolve(detail.text);
+          else reject(new Error(detail.message || "空教室查询失败"));
+        };
+        window.addEventListener("gdut-classrooms", onRooms);
+        window.GDUTSchedule.fetchClassrooms(
+          state.semester || SEMESTER,
+          campus,
+          building,
+          week,
+          weekday,
+          !invValid,
+          requestId,
+        );
+      });
+      if (mySeq !== roomQuerySeq) return;
+      const parsed = JSON.parse(payloadText || "{}");
+      lastRoomDayRows = Array.isArray(parsed.dayRows) ? parsed.dayRows : [];
+      if (Array.isArray(parsed.inventoryRooms) && parsed.inventoryRooms.length > 0) {
+        lastInventoryRooms = parsed.inventoryRooms;
+        roomInventoryCache[cacheKey] = { rooms: lastInventoryRooms, savedAt: Date.now() };
+        safeStorageSet(CLASSROOM_CACHE_STORAGE_KEY, JSON.stringify(roomInventoryCache));
+      } else if (invValid) {
+        lastInventoryRooms = cachedInv.rooms;
+      } else {
+        lastInventoryRooms = [];
+      }
+      renderRoomResults();
+    } catch (err) {
+      if (mySeq !== roomQuerySeq) return;
+      if (elements.roomQueryStatus) {
+        elements.roomQueryStatus.textContent = err?.message || "空教室查询失败，请重新登录教务";
+      }
+    } finally {
+      if (mySeq === roomQuerySeq && elements.roomQueryRefresh) {
+        elements.roomQueryRefresh.disabled = false;
+        elements.roomQueryRefresh.textContent = "查询";
+      }
+    }
+  };
+
+  elements.openRoomQueryBtn?.addEventListener("click", () => {
+    const defaultWeek = String(state.selectedWeek || state.anchor?.week || 1);
+    const dow = new Date().getDay() || 7;
+    if (elements.roomWeekInput) setPickerInputValue(elements.roomWeekInput, defaultWeek, { dispatch: false });
+    if (elements.roomWeekdayInput) setPickerInputValue(elements.roomWeekdayInput, String(dow), { dispatch: false });
+    syncAllPickerTriggers();
+    openDialog(elements.roomQueryDialog);
+    if (window.GDUTSchedule?.fetchClassrooms) {
+      queryClassrooms();
+    }
+  });
+
+  const closeRoomQuery = () => closeDialog(elements.roomQueryDialog);
+  elements.closeRoomQuery?.addEventListener("click", closeRoomQuery);
+  elements.roomQueryDialog?.addEventListener("click", (event) => {
+    if (event.target === elements.roomQueryDialog) closeRoomQuery();
+  });
+
+  elements.roomCampusInput?.addEventListener("change", () => {
+    const list = buildingOptionsForCampus(elements.roomCampusInput.value);
+    if (list.length && elements.roomBuildingInput) {
+      setPickerInputValue(elements.roomBuildingInput, list[0].value, { dispatch: false });
+      syncAllPickerTriggers();
+    }
+    queryClassrooms();
+  });
+  elements.roomBuildingInput?.addEventListener("change", queryClassrooms);
+  elements.roomWeekInput?.addEventListener("change", queryClassrooms);
+  elements.roomWeekdayInput?.addEventListener("change", queryClassrooms);
+  elements.roomQueryRefresh?.addEventListener("click", queryClassrooms);
+  elements.roomFilterInput?.addEventListener("input", renderRoomResults);
+
+  elements.roomPeriodStrip?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-room-slot]");
+    if (!btn) return;
+    const key = btn.dataset.roomSlot;
+    if (!key) return;
+    if (selectedRoomSlots.has(key) && selectedRoomSlots.size > 1) {
+      selectedRoomSlots.delete(key);
+    } else {
+      selectedRoomSlots.add(key);
+    }
+    for (const pill of elements.roomPeriodStrip.querySelectorAll("[data-room-slot]")) {
+      const on = selectedRoomSlots.has(pill.dataset.roomSlot);
+      pill.classList.toggle("is-on", on);
+      pill.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    renderRoomResults();
+  });
+
+  elements.roomOnlyFreeBtn?.addEventListener("click", () => {
+    roomOnlyFree = !roomOnlyFree;
+    elements.roomOnlyFreeBtn.classList.toggle("is-active", roomOnlyFree);
+    elements.roomOnlyFreeBtn.setAttribute("aria-pressed", roomOnlyFree ? "true" : "false");
+    renderRoomResults();
+  });
 }
 
 

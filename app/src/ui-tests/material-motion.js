@@ -1,7 +1,7 @@
 (() => {
   const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
   const pressSelector =
-    "button:not(.picker-choice):not(.picker-trigger):not(.calendar-day):not(.time-choice):not(.time-quick-chip), .week-chip";
+    "button:not(.picker-choice):not(.picker-trigger):not(.calendar-day):not(.time-choice):not(.time-quick-chip):not(.mine-accordion-trigger):not(.wizard-switch), .week-chip";
   const pageCardSelector = [
     ".hero-schedule",
     ".week-navigator",
