@@ -55,6 +55,7 @@ public class LoginActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private boolean verifying;
     private boolean reverifyPending;
+    private String verifiedOwner = "";
     private boolean authenticated;
     private final Runnable verifyPermission =
         new Runnable() {
@@ -318,7 +319,7 @@ public class LoginActivity extends Activity {
                             if (hasAccess) {
                                 authenticated = true;
                                 statusText.setText("认证成功，正在载入课表…");
-                                setResult(RESULT_OK);
+                                setResult(RESULT_OK, new android.content.Intent().putExtra("owner",verifiedOwner));
                                 finish();
                             } else if (reverifyPending && webView != null) {
                                 reverifyPending = false;
@@ -354,6 +355,7 @@ public class LoginActivity extends Activity {
     }
 
     private boolean probeTimetable(String cookie) {
+        verifiedOwner = "";
         String currentUrl = probeUrl();
         for (int hop = 0; hop < 5; hop += 1) {
             HttpURLConnection connection = null;
@@ -403,6 +405,20 @@ public class LoginActivity extends Activity {
                     return false;
                 }
                 if (!result.startsWith("[[")) return false;
+                try {
+                    JSONArray rows=new JSONArray(result).optJSONArray(0);
+                    for(int i=0;rows!=null && i<rows.length();i++){
+                        org.json.JSONObject row=rows.optJSONObject(i);
+                        if(row==null)continue;
+                        String student=row.optString("xh","").trim();
+                        if(student.matches("[0-9]{7,16}")){
+                            byte[] bytes=java.security.MessageDigest.getInstance("SHA-256")
+                                .digest(("gdut-academic:"+student).getBytes(StandardCharsets.UTF_8));
+                            verifiedOwner=android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
+                            break;
+                        }
+                    }
+                } catch(Exception ignored) {}
                 if (result.contains("\"kcmc\"")) return true;
                 try {
                     JSONArray payload = new JSONArray(result);
@@ -425,7 +441,7 @@ public class LoginActivity extends Activity {
             Api33Back.unregister(this, backInvokedCallback);
             backInvokedCallback = null;
         }
-        handler.removeCallbacks(verifyPermission);
+        handler.removeCallbacksAndMessages(null);
         executor.shutdownNow();
         if (webView != null) {
             webView.stopLoading();

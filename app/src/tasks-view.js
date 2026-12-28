@@ -34,7 +34,9 @@ export function loadTasksFromStorage() {
 
 export function saveTasksToStorage(tasks) {
   try {
-    localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(tasks || []));
+    const text=JSON.stringify(tasks||[]);
+    try{appActions.beforeDataChange?.(TASKS_STORAGE_KEY,text)}catch{}
+    localStorage.setItem(TASKS_STORAGE_KEY,text);
   } catch {
     // Ignore storage quota errors
   }

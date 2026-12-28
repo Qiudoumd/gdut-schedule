@@ -47,8 +47,8 @@ final class OriginOsNotification {
         return post(
             context,
             notificationId,
-            event.optString("title", "即将上课"),
-            detail,
+            joinNonEmpty(course, countdown),
+            joinNonEmpty(event.optString("timeLabel", ""), event.optString("room", "")).isEmpty() ? detail : joinNonEmpty(event.optString("timeLabel", ""), event.optString("room", "")),
             course,
             right,
             "course",
@@ -150,6 +150,7 @@ final class OriginOsNotification {
                         icon
                     )
                 );
+            CourseReminderReceiver.attachSchedule(builder, event);
             CourseReminderReceiver.attachTaskActions(builder, context, event, notificationId);
             if ("course".equals(kind)) {
                 CourseReminderReceiver.attachCourseDndAction(builder, context, event, notificationId);
@@ -282,7 +283,7 @@ final class OriginOsNotification {
         if (startAt <= 0) return "";
         if (now >= startAt) return "上课中";
         long minutes = Math.max(1L, (startAt - now + 59_999L) / 60_000L);
-        return "还有 " + minutes + " 分钟";
+        return minutes + " 分钟后上课";
     }
 
     private static String joinNonEmpty(String... values) {

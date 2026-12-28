@@ -136,7 +136,15 @@ export function parseCreditAuditResponse(rawText) {
   } catch {
     throw new Error("学习情况接口返回了无法识别的数据");
   }
-  const row = Array.isArray(payload) ? payload[0] : payload?.rows?.[0] || payload;
+  // Never apply a minor's requirements or arbitrarily pick one of two plans.
+  const rows=Array.isArray(payload)?payload:Array.isArray(payload?.rows)?payload.rows:[payload];
+  const candidates=rows.filter(r=>r && typeof r==="object" && Object.keys(r).some(k=>/^tjmc\d+$/.test(k)));
+  const eligible=candidates.filter(r=>!/(辅修|微专业|第二专业|双学位)/.test(
+    [r.jhlxmc,r.sydx,r.planName,r.tjmc1].join(" ")));
+  const majors=eligible.filter(r=>/主修|培养方案/.test([r.jhlxmc,r.planName,r.tjmc1].join(" ")));
+  const distinct=majors.length?majors:eligible;
+  if(distinct.length>1)throw new Error("教务返回多套培养方案，无法确认主修学分");
+  const row=distinct[0];
   if (!row || typeof row !== "object") {
     throw new Error("暂未获取到培养方案学分进度");
   }
@@ -147,7 +155,8 @@ export function parseCreditAuditResponse(rawText) {
   let totalReq = null;
   const items = [];
 
-  for (let i = 1; i <= 20; i += 1) {
+  const indexes=Object.keys(row).filter(k=>/^tjmc\d+$/.test(k)).map(k=>k.slice(4)).sort((a,b)=>Number(a)-Number(b));
+  for (const i of indexes) {
     const label = String(row[`tjmc${i}`] || "").trim();
     const rawVal = String(row[`tjz${i}`] ?? "").trim();
     if (!label) continue;
@@ -161,18 +170,21 @@ export function parseCreditAuditResponse(rawText) {
       continue;
     }
 
-    const reqMatch = label.match(/^(.+?)(?:学分)?(?:大于等于|>=|≥)\s*(\d+(?:\.\d+)?)\s*(学分|分)?$/);
+    const reqMatch = label.normalize("NFKC").replace(/\s+/g,"").match(/^(.+?)(?:大于等于|不少于|不低于|至少|>=|≥)\s*(\d+(?:\.\d+)?)\s*(学分|分)?$/);
     if (reqMatch) {
-      let cleanName = reqMatch[1].replace(/学分$/, "").trim();
+      let cleanName = /总学分$/.test(reqMatch[1]) ? reqMatch[1] : reqMatch[1].replace(/学分$/, "");
       const req = Number(reqMatch[2]);
       const unit = reqMatch[3] || "学分";
-      const haveNum = Number(rawVal);
-      const have = Number.isFinite(haveNum) ? haveNum : 0;
+      const numeric=rawVal.normalize("NFKC").replace(/\s*(?:学分|分)$/,"").trim();
+      if (!/^\d+(?:\.\d+)?$/.test(numeric)) continue;
+      const have = Number(numeric);
+      if (!Number.isFinite(have) || !Number.isFinite(req)) continue;
       const done = have >= req;
       const remaining = Math.max(0, Math.round((req - have) * 100) / 100);
       const pct = req > 0 ? Math.min(100, Math.round((have / req) * 100)) : 0;
 
-      if (/总学分/.test(cleanName)) {
+      if (/^(?:毕业|课内|毕业要求)?总学分(?:[(（][^()（）]*[)）])?$/.test(cleanName) && req>0 && unit==="学分") {
+        if(totalReq!=null&&(totalReq!==req||totalEarned!==have))throw new Error("教务总学分数据不一致");
         totalEarned = have;
         totalReq = req;
       } else {

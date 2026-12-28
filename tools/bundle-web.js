@@ -23,6 +23,7 @@ const outputDir = resolveProjectPath(
 
 const APP_MODULES = [
   "app-core.js",
+  "academic.js",
   "picker.js",
   "personalize.js",
   "custom-schedule.js",

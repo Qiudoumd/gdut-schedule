@@ -132,6 +132,8 @@ final class FocusNotificationDispatcher {
     }
 
     static void cancel(Context context, int notificationId) {
+        NotificationManager relayManager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (relayManager != null) relayManager.cancel(WearableRelayHelper.relayId(notificationId));
         if (isVivo() && !(Build.VERSION.SDK_INT >= 36 && Boolean.TRUE.equals(canPostPromoted(context)))) {
             OriginOsNotification.cancel(context, notificationId);
             return;

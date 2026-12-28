@@ -116,3 +116,26 @@ test("bundled WebView script includes Phase 4 functions", async () => {
   assert.match(bundleJs, /function parseCreditAuditResponse\(/);
   assert.match(bundleJs, /function diffSchoolCourses\(/);
 });
+
+test("毕业学分支持不同总要求，跳过空值、类别小计和体测分数",()=>{
+  for(const label of ["总学分 ≥ 156 学分","毕业总学分大于等于156学分","总学分（计划内+公选）学分>=156学分"]){
+    const a=parseCreditAuditResponse({rows:[{tjmc1:label,tjz1:"78.5",tjmc2:"专业总学分≥42学分",tjz2:"28"}]});
+    assert.equal(a.totalReq,156);assert.equal(a.totalEarned,78.5);
+  }
+  assert.throws(()=>parseCreditAuditResponse([{tjmc1:"总学分≥163学分",tjz1:""}]));
+  assert.equal(parseCreditAuditResponse([{tjmc1:"体测要求总分≥50分",tjz1:"59"}]).totalReq,null);
+});
+
+test("不同培养方案：主辅修顺序、稀疏统计列、全角数字和小数学分",()=>{
+ const minor={jhlxmc:"辅修",tjmc1:"总学分≥28学分",tjz1:"12"};
+ for(const [name,total] of [["设计学",148.5],["机械工程",170],["英语",152],["建筑学",202]]){
+   const major={jhlxmc:"培养方案",sydx:name,tjmc25:"课内总学分不低于 "+total+" 学分",tjz25:"８１.５ 学分"};
+   for(const rows of [[minor,major],[major,minor]]){
+     const result=parseCreditAuditResponse({rows});
+     assert.equal(result.totalReq,total);assert.equal(result.totalEarned,81.5);
+   }
+   assert.throws(()=>parseCreditAuditResponse([major,{...major,sydx:"另一个专业"}]));
+ }
+ assert.throws(()=>parseCreditAuditResponse([minor]));
+ assert.throws(()=>parseCreditAuditResponse([{tjmc1:"总学分≥150",tjz1:"40",tjmc3:"总学分≥180",tjz3:"40"}]));
+});

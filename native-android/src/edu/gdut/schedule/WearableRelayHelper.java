@@ -25,7 +25,8 @@ final class WearableRelayHelper {
     private static final String KEY_TASKS = "tasks";
     private static final String KEY_SEQ = "seq";
     private static final String CHANNEL_ID = "wearable_relay";
-    private static final int ID_BASE = 4600;
+    private static final int ID_BASE = 90000;
+    static int relayId(int primary) { return 1000000 + primary; }
     private static final int ID_SPAN = 80;
 
     private WearableRelayHelper() {}
@@ -196,8 +197,9 @@ final class WearableRelayHelper {
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager == null) return false;
 
-            int notifyId = nextNotificationId(context);
-            manager.cancel(notifyId);
+            int primary = event == null ? 0 : event.optInt("notificationId", 0);
+            int notifyId = primary > 0 ? relayId(primary) : nextNotificationId(context);
+            if (primary == 0) manager.cancel(notifyId);
 
             Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(context, CHANNEL_ID)
@@ -210,7 +212,7 @@ final class WearableRelayHelper {
                 .setContentIntent(CourseReminderReceiver.appIntent(context))
                 .setOngoing(false)
                 .setAutoCancel(true)
-                .setOnlyAlertOnce(false)
+                .setOnlyAlertOnce(true)
                 .setLocalOnly(false)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setCategory(Notification.CATEGORY_REMINDER)
@@ -224,6 +226,7 @@ final class WearableRelayHelper {
                 CourseReminderReceiver.attachCourseDndAction(builder, context, event, notifyId);
             }
 
+            if (primary > 0) CourseReminderReceiver.attachExpiry(builder, event);
             manager.notify(notifyId, builder.build());
             return true;
         } catch (Exception ignored) {

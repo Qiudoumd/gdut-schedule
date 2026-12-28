@@ -8,12 +8,16 @@ import {
   estimateGpaFromScore,
   estimateScoreFromSplits,
   filterGradesByNature,
+  filterGradesByTrack,
   formatGradeGpa,
   gradeNature,
+  gradeProgramTrack,
   groupGradesBySemester,
+  hasMinorGrades,
   isHiddenGradeScore,
   normalizeGrades,
   parseGradeResponse,
+  recoverGradeDetails,
   searchGrades,
   simulateGpaWithCourses,
   summarizeCreditsByCategory,
@@ -214,6 +218,24 @@ test("excludes inactive or superseded grades (isactive=0) from GPA and credit to
   assert.equal(summary.cumulative.credits, 4);
   assert.equal(summary.cumulative.gpa, 4);
   assert.equal(summary.semesters[0].totalCredits, 4);
+});
+
+test("rejects incomplete grade pages before replacing cached grades", () => {
+  for (const rows of [[], [row({ jhlxdm: "02" })]]) {
+    assert.throws(() => parseGradeResponse(JSON.stringify({ rows, total: 20 })), /未读取完整/);
+  }
+});
+
+test("same-name minor makeup and retake never replace a major grade", () => {
+  const major = row({ jhlxdm: "01", kcbh: "M01", cjjd: "3", zcj: "80" });
+  for (const attempt of [{ ksxzmc: "补考" }, { xdfsmc: "重修", xnxqdm: "202602" }]) {
+    const minor = row({ jhlxdm: "02", kcbh: "M02", cjjd: "4", zcj: "90", ...attempt });
+    const grades = normalizeGrades([major, minor]);
+    const { cumulative } = summarizeGradeData(grades);
+    assert.equal(cumulative.credits, 6);
+    assert.equal(cumulative.gpa, 3.5);
+  }
+  assert.equal(normalizeGrades([major, { ...major, jhlxdm: "02" }]).length, 2);
 });
 
 test("deduplicates paginated grade rows and supersedes same-term makeup/retake duplicates", () => {
@@ -565,4 +587,94 @@ test("Phase 2: searchGrades, credit categories, GPA trend, and calculators", () 
   });
   assert.equal(simWithBlank.addedCredits, 10);
   assert.equal(simWithBlank.newGpa, 3.818);
+});
+
+test("separates major and minor grades by jhlxdm/jhlxmc/xdfsmc, survives cache reload, and computes track GPAs", () => {
+  const grades = normalizeGrades([
+    row({ cjdm: "M1", kcmc: "数字图像处理", jhlxdm: "01", jhlxmc: "主修", xf: "3.0", cjjd: "4.0", zcj: "90" }),
+    row({ cjdm: "M2", kcmc: "信号与系统", xf: "3.0", cjjd: "3.0", zcj: "80" }),
+    row({ cjdm: "N1", kcmc: "微观经济学", jhlxdm: "02", jhlxmc: "辅修专业", xf: "3.0", cjjd: "4.4", zcj: "94" }),
+    row({ cjdm: "N2", kcmc: "金融市场学", xdfsmc: "辅修", xf: "2.0", cjjd: "3.9", zcj: "89" }),
+  ]);
+
+  assert.equal(hasMinorGrades(grades), true);
+  assert.equal(gradeProgramTrack(grades[0]), "major");
+  assert.equal(gradeProgramTrack(grades[1]), "major");
+  assert.equal(gradeProgramTrack(grades[2]), "minor");
+  assert.equal(gradeProgramTrack(grades[3]), "minor");
+
+  // Reloading cached normalized objects preserves programTrack
+  const reloaded = normalizeGrades(JSON.parse(JSON.stringify(grades)));
+  assert.equal(hasMinorGrades(reloaded), true);
+  assert.equal(filterGradesByTrack(reloaded, "major").length, 2);
+  assert.equal(filterGradesByTrack(reloaded, "minor").length, 2);
+
+  // Separate weighted GPAs
+  const majorSummary = summarizeGradeData(filterGradesByTrack(reloaded, "major"));
+  const minorSummary = summarizeGradeData(filterGradesByTrack(reloaded, "minor"));
+  assert.equal(formatGradeGpa(majorSummary.cumulative.gpa), "3.500");
+  assert.equal(formatGradeGpa(minorSummary.cumulative.gpa), "4.200");
+
+  // Students without minor grades have hasMinorGrades === false
+  assert.equal(hasMinorGrades(filterGradesByTrack(reloaded, "major")), false);
+});
+
+test("official scores override uncertain already-weighted splits, including on reload", () => {
+  const parts = { cj1: "19", bl1: "20", cj2: "16", bl2: "20", cj4: "80", bl4: "60" };
+  const [official, blocked] = normalizeGrades([
+    row({ ...parts, cjdm: "a", zcj: "83", cjjd: "3.3", scoreSource: "estimated" }),
+    row({ ...parts, cjdm: "b", zcj: "***", cjjd: "0" }),
+  ]);
+  assert.equal(official.score, "83");
+  assert.equal(official.scoreSource, "");
+  assert.equal(official.gpa, 3.3);
+  assert.equal(blocked.gpa, null);
+  assert.equal(blocked.score, "***");
+  const [legacy] = normalizeGrades([{ ...blocked, score: "55", scoreSource: "estimated", gpa: 0, gpaEstimated: true }]);
+  assert.equal(legacy.score, "");
+  assert.equal(legacy.gpa, null);
+  assert.equal(legacy.gpaEstimated, false);
+});
+
+test("ambiguous, missing and invalid weights cannot produce a reference score", () => {
+  const calc = (a, b, x, y) => estimateScoreFromSplits([{ score: a, ratio: x }, { score: b, ratio: y }]);
+  assert.equal(calc(30, 85, 0.3, 0.7), null);
+  assert.equal(calc(91, 90, 30, 69), null);
+  assert.equal(calc(101, 90, 30, 70), null);
+  assert.equal(calc(85, 90, null, 100), null);
+  assert.equal(calc(90, 80, 0.3, 0.7), "83");
+});
+
+test("only failed detail requests reuse matching history, never its total or GPA", () => {
+  const base = row({ cjdm: "unique", kcbh: "course" });
+  const old = normalizeGrades([{ ...base, cj4: "92", bl4: "100" }]);
+  const failed = parseGradeResponse(JSON.stringify({ rows: [{ ...base, cjjd: "4.0" }], detailsAvailable: false }));
+  assert.equal(failed.detailsAvailable, false);
+  const [hit] = recoverGradeDetails(failed.grades, old);
+  assert.deepEqual(hit.splits, old[0].splits);
+  assert.equal(hit.gpa, 4);
+  assert.equal(normalizeGrades([hit])[0].splitsFromCache, true);
+  for (const change of [{ zcj: "89" }, { cjdm: "" }, { kcbh: "other" }, { xnxqdm: "202502" }, { jhlxdm: "02" }, { ksxzmc: "补考" }]) {
+    const [miss] = recoverGradeDetails(normalizeGrades([{ ...base, ...change }]), old);
+    assert.equal(miss.splits.length, 0);
+  }
+  assert.equal(recoverGradeDetails(failed.grades, [...old, ...old])[0].splits.length, 0);
+  const fresh = parseGradeResponse(JSON.stringify({ rows: [{ ...base, cj4: "91", bl4: "100" }] }));
+  assert.equal(fresh.detailsAvailable, true);
+  assert.equal(recoverGradeDetails(fresh.grades, old)[0].splits[0].score, "91");
+});
+
+test("培养计划与课程性质独立，旧缓存与备注不会覆盖教务归属",()=>{
+  const cases=[
+    [{jhlxdm:"01",xdfsmc:"选修",bz:"辅修",programTrack:"minor"},"major","elective"],
+    [{jhlxdm:"02",xdfsmc:"必修"},"minor","required"],
+    [{jhlxmc:"主修",xdfsmc:"初修",kcflmc:"专业选修"},"major","elective"],
+    [{jhlxmc:"辅修",xdfsmc:"重修",kcxzmc:"限选"},"minor","elective"],
+    [{xdfsmc:"初修",kcdlmc:"辅修选修课",programTrack:"minor"},"major","elective"]
+  ];
+  for (const [data,track,nature] of cases){
+    const [grade]=normalizeGrades(normalizeGrades([row(data)]));
+    assert.equal(gradeProgramTrack(grade),track);
+    assert.equal(gradeNature(grade),nature);
+  }
 });

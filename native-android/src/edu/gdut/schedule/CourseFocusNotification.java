@@ -77,6 +77,7 @@ public final class CourseFocusNotification {
                 .setContentTitle(displayTitle)
                 .setContentText(styledDetail)
                 .setStyle(new Notification.BigTextStyle().bigText(styledDetail));
+            CourseReminderReceiver.attachSchedule(builder, event);
             CourseReminderReceiver.attachCourseDndAction(builder, context, event, notificationId);
             if (Build.VERSION.SDK_INT >= 36) {
                 builder.setShortCriticalText(chipText(course, timeLabel));
@@ -130,6 +131,7 @@ public final class CourseFocusNotification {
                 .setContentTitle(title)
                 .setContentText(styledDetail)
                 .setStyle(new Notification.BigTextStyle().bigText(styledDetail));
+            CourseReminderReceiver.attachSchedule(builder, event);
             CourseReminderReceiver.attachTaskActions(builder, context, event, notificationId);
             if (Build.VERSION.SDK_INT >= 36) {
                 builder.setShortCriticalText(chipText(left, right));

@@ -210,6 +210,23 @@ test("applies a custom lead time and immediate post-start expiry", () => {
   assert.equal(event.endAt, event.startAt);
 });
 
+test("同一上课时刻只生成一个提醒，重复同步不改变时间和标识", () => {
+  const rows = normalizeCourses(["A","B"].map(kcmc=>course({kcmc,dgksdm:kcmc,zc:"9",xq:"1",jcdm2:"06"})));
+  const anchor={week:9,monday:new Date(2026,9,26)};
+  const start=new Date(2026,9,26,14,40).getTime();
+  const events=(time,leadMinutes,afterStartMinutes)=>buildCourseEvents(rows,anchor,new Date(time),{leadMinutes,afterStartMinutes});
+  for(const [lead,after] of [[30,5],[10,0],[0,5],[0,0]]){
+    const original=events(start-3600000,lead,after);
+    assert.equal(original.length,1);
+    const [e]=original;
+    assert.equal(e.courses.length,2);
+    assert.equal(e.notifyAt,start-lead*60000);
+    assert.equal(e.expireAt,start+(lead===0&&after===0?3000:after*60000));
+    assert.deepEqual(events(e.notifyAt,lead,after),original);
+    assert.equal(events(e.expireAt,lead,after).length,0);
+  }
+});
+
 test("builds 18:00 reminders for tomorrow's course names and empty days", () => {
   const courses = normalizeCourses([
     course({

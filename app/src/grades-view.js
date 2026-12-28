@@ -4,9 +4,12 @@ import {
   calculateFinalExamNeed,
   calculateTargetGpaNeed,
   filterGradesByNature,
+  filterGradesByTrack,
   formatGradeCredit,
   formatGradeGpa,
+  gradeProgramTrack,
   gradesTowardGpa,
+  hasMinorGrades,
   searchGrades,
   simulateGpaWithCourses,
   summarizeCreditsByCategory,
@@ -18,6 +21,7 @@ let selectedTermKey = "";
 let selectedChipIndex = 0;
 let pendingSlideDirection = 0;
 let selectedSortMode = "default";
+let selectedTrackFilter = "all";
 let selectedNatureFilter = "all";
 let searchQuery = "";
 let scoresOpen = true;
@@ -39,6 +43,16 @@ function natureFilterLabel(mode = selectedNatureFilter) {
   if (mode === "required") return "必修";
   if (mode === "elective") return "选修";
   return "";
+}
+
+function trackFilterLabel(mode = selectedTrackFilter) {
+  if (mode === "major") return "主修";
+  if (mode === "minor") return "辅修";
+  return "";
+}
+
+function activeTrackGrades() {
+  return filterGradesByTrack(state.grades, selectedTrackFilter);
 }
 
 function shortTermChipLabel(semester) {
@@ -97,19 +111,10 @@ function formatPublishDate(raw) {
 }
 
 function computeSplitBarPercents(splits) {
-  const totalRatio = splits.reduce(
-    (sum, item) => sum + (Number.isFinite(item.ratio) && item.ratio > 0 ? item.ratio : 0),
-    0,
-  );
-  if (totalRatio > 0) {
-    return splits.map((item) =>
-      Number.isFinite(item.ratio) && item.ratio > 0
-        ? Math.max(4, Math.round((item.ratio / totalRatio) * 100))
-        : 0,
-    );
-  }
-  const even = Math.max(10, Math.round(100 / Math.max(1, splits.length)));
-  return splits.map(() => even);
+  if (!splits.every(item => Number.isFinite(item.ratio) && item.ratio > 0)) return [];
+  const total = splits.reduce((sum,item)=>sum+item.ratio,0);
+  const factor = Math.abs(total - 1) < 0.00001 ? 100 : 1;
+  return Math.abs(total * factor - 100) < 0.01 ? splits.map(item=>item.ratio * factor) : [];
 }
 
 export function gradeCourseMarkup(grade, { highlightQuery = "", showTermBadge = false } = {}) {
@@ -128,6 +133,7 @@ export function gradeCourseMarkup(grade, { highlightQuery = "", showTermBadge = 
         ? "来自查卷明细"
         : "";
   const notes = [
+    grade.splitsFromCache ? "历史分项" : "",
     sourceNote,
     grade.assessmentType,
     grade.gradeMethod,
@@ -145,7 +151,7 @@ export function gradeCourseMarkup(grade, { highlightQuery = "", showTermBadge = 
   return `<article class="grade-course${hasSplits ? " has-splits" : ""}"${hasSplits ? ' data-grade-toggle="1"' : ""}>
     <div class="grade-course-top">
       <div class="grade-course-main">
-        <h4>${highlightCourseTitle(grade.course, highlightQuery)}</h4>
+        <h4>${highlightCourseTitle(grade.course, highlightQuery)}${gradeProgramTrack(grade) === "minor" ? `<span class="grade-minor-badge">辅修</span>` : ""}</h4>
         ${
           metadata.length || termTag
             ? `<div class="grade-course-meta">${termTag ? `<span class="grade-term-inline-badge">${escapeHtml(termTag)}</span>` : ""}${metadata
@@ -184,7 +190,7 @@ export function gradeCourseMarkup(grade, { highlightQuery = "", showTermBadge = 
           <div class="grade-split-drawer">
             <div class="grade-split-drawer-inner">
               <div class="grade-split-detail">
-                <div class="grade-ratio-bar" aria-hidden="true">
+                <div class="grade-ratio-bar" ${barPercents.length ? "" : "hidden"} aria-hidden="true">
                   ${splits
                     .map(
                       (item, idx) =>
@@ -195,14 +201,14 @@ export function gradeCourseMarkup(grade, { highlightQuery = "", showTermBadge = 
                 <div class="grade-split-grid">
                   ${splits
                     .map(
-                      (item) => `<div class="grade-split-tile">
+                      (item, idx) => `<div class="grade-split-tile">
                         <div class="grade-split-tile-label">
                           <span class="grade-split-dot dot-${escapeHtml(item.key)}"></span>
                           <span>${escapeHtml(item.label)}</span>
                         </div>
                         <div class="grade-split-tile-val">
                           <span>${escapeHtml(item.score)}</span>
-                          ${item.ratio != null ? `<small class="grade-split-tile-pct">${escapeHtml(String(item.ratio))}%</small>` : ""}
+                          ${item.ratio != null ? `<small class="grade-split-tile-pct">${escapeHtml(String(barPercents.length ? Number(barPercents[idx].toFixed(3)) : item.ratio))}%</small>` : ""}
                         </div>
                       </div>`,
                     )
@@ -302,7 +308,7 @@ function applyRatioBarWidths(root) {
 function renderGradeTrendChart() {
   const svg = elements.gradeTrendSvg;
   if (!svg) return;
-  const points = buildSemesterGpaTrend(state.grades, trendMode);
+  const points = buildSemesterGpaTrend(activeTrackGrades(), trendMode);
   latestTrendPoints = points;
 
   for (const tab of elements.gradeTrendTabs?.querySelectorAll("[data-grade-trend]") || []) {
@@ -379,7 +385,7 @@ function renderCreditCategories() {
     tab.setAttribute("aria-selected", active ? "true" : "false");
   }
 
-  const summary = summarizeCreditsByCategory(state.grades, catDimension);
+  const summary = summarizeCreditsByCategory(activeTrackGrades(), catDimension);
   if (elements.gradeCatNote) {
     elements.gradeCatNote.textContent = summary.items.length
       ? `已修通过共 ${formatGradeCredit(summary.totalCredits)} 学分 · 点击分类可筛选对应课程`
@@ -582,7 +588,7 @@ function resetFinalAndGpaCalc() {
   }
   elements.calcBaseEditGrid?.classList.add("hidden");
   if (elements.calcBaseEditBtn) elements.calcBaseEditBtn.textContent = "修改";
-  const summary = summarizeGradeData(state.grades);
+  const summary = summarizeGradeData(activeTrackGrades());
   const hasReal = Number.isFinite(summary.cumulative?.gpa) && summary.cumulative.credits > 0;
   if (elements.calcCurCredits) {
     elements.calcCurCredits.value = hasReal ? String(summary.cumulative.credits) : "20";
@@ -610,7 +616,7 @@ function resetAllGradeCalc() {
 
 function openGradeCalcModal() {
   if (!elements.gradeCalcDialog) return;
-  const summary = summarizeGradeData(state.grades);
+  const summary = summarizeGradeData(activeTrackGrades());
   const hasReal = Number.isFinite(summary.cumulative?.gpa) && summary.cumulative.credits > 0;
   if (elements.calcCurCredits) {
     elements.calcCurCredits.value = hasReal ? String(summary.cumulative.credits) : "20";
@@ -851,6 +857,53 @@ function bindGradeViewListeners() {
     updateGpaAndSimCalcUi();
   });
 
+  const { gradeTools, gradeMore, gradeMenu, gradeReset } = elements;
+  function closeGradeMenu() {
+    gradeMenu.hidden = true;
+    gradeMore.setAttribute("aria-expanded", "false");
+    for (const row of gradeMenu.querySelectorAll("details")) row.open = false;
+  }
+  gradeMore.addEventListener("click", () => {
+    if (!gradeMenu.hidden) return closeGradeMenu();
+    gradeMenu.hidden = false;
+    gradeMore.setAttribute("aria-expanded", "true");
+  });
+  gradeReset.addEventListener("click", () => {
+    selectedTrackFilter = selectedNatureFilter = "all";
+    renderGrades();
+    closeGradeMenu();
+    gradeMore.focus({ preventScroll: true });
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!gradeMenu.hidden && !gradeTools.contains(event.target)) closeGradeMenu();
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || gradeMenu.hidden) return;
+    event.stopImmediatePropagation();
+    closeGradeMenu();
+    gradeMore.focus({ preventScroll: true });
+  }, true);
+  gradeMenu.addEventListener("click", (event) => {
+    const row = event.target.closest("details");
+    if (!row) return;
+    for (const other of gradeMenu.querySelectorAll("details")) {
+      if (other !== row) other.open = false;
+    }
+    if (event.target.closest("button") && !event.target.closest("#grade-track-filter,#grade-nature-filter")) {
+      row.open = false;
+      row.querySelector("summary").focus({ preventScroll: true });
+    }
+  });
+
+  elements.gradeTrackFilter?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-grade-track]");
+    if (!btn) return;
+    const nextTrack = btn.dataset.gradeTrack || "all";
+    if (nextTrack === selectedTrackFilter) return;
+    selectedTrackFilter = nextTrack;
+    renderGrades();
+  });
+
   elements.gradeNatureFilter?.addEventListener("click", (event) => {
     const btn = event.target.closest("[data-grade-nature]");
     if (!btn) return;
@@ -992,10 +1045,17 @@ export function renderGrades() {
   pendingSlideDirection = 0;
   bindGradeViewListeners();
 
-  const allSummary = summarizeGradeData(state.grades);
-  const filteredGrades = filterGradesByNature(state.grades, selectedNatureFilter);
+  const hasMinor = hasMinorGrades(state.grades);
+  if (!hasMinor && selectedTrackFilter !== "all") {
+    selectedTrackFilter = "all";
+  }
+  const trackScopedGrades = filterGradesByTrack(state.grades, selectedTrackFilter);
+  const allSummary = summarizeGradeData(trackScopedGrades);
+  const filteredGrades = filterGradesByNature(trackScopedGrades, selectedNatureFilter);
   const summary = summarizeGradeData(filteredGrades);
-  const filterTag = natureFilterLabel();
+  const trackTag = trackFilterLabel();
+  const natureTag = natureFilterLabel();
+  const filterTag = [trackTag, natureTag].filter(Boolean).join(" · ");
   const connected =
     state.authenticated ||
     state.gradeAuthenticated ||
@@ -1005,23 +1065,37 @@ export function renderGrades() {
   const hasGpa = Number.isFinite(summary.cumulative.gpa);
 
   if (elements.gradeHeroKicker) {
-    elements.gradeHeroKicker.textContent = filterTag
-      ? `累计加权平均绩点（${filterTag}）`
-      : "累计加权平均绩点（GPA）";
+    const baseTitle = trackTag ? `${trackTag}加权平均绩点` : "累计加权平均绩点";
+    elements.gradeHeroKicker.textContent = natureTag
+      ? `${baseTitle}（${natureTag}）`
+      : `${baseTitle}（GPA）`;
+  }
+  elements.gradeTools.hidden = false;
+  elements.gradeMore.classList.toggle("filtered", Boolean(filterTag));
+  elements.gradeMore.setAttribute("aria-label", filterTag ? "学业菜单，当前" + filterTag : "学业菜单");
+  elements.gradeReset.hidden = !filterTag;
+  if (elements.gradeTrackFilter) {
+    const row = elements.gradeTrackFilter.closest("details");
+    row.hidden = !hasMinor;
+    row.querySelector("span").textContent = trackTag || "全部";
+    if (hasMinor) {
+      const majorCount = state.grades.filter((item) => gradeProgramTrack(item) === "major").length;
+      const minorCount = state.grades.length - majorCount;
+      for (const btn of elements.gradeTrackFilter.querySelectorAll("[data-grade-track]")) {
+        const key = btn.dataset.gradeTrack;
+        const active = key === selectedTrackFilter;
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+        if (key === "all") btn.textContent = `全部 (${state.grades.length})`;
+        else if (key === "major") btn.textContent = `主修 (${majorCount})`;
+        else if (key === "minor") btn.textContent = `辅修 (${minorCount})`;
+      }
+    }
   }
   if (elements.gradeNatureFilter) {
-    elements.gradeNatureFilter.classList.toggle("hidden", !state.grades.length);
-    const natureIndex =
-      selectedNatureFilter === "required"
-        ? 1
-        : selectedNatureFilter === "elective"
-          ? 2
-          : 0;
-    elements.gradeNatureFilter.style.setProperty("--nature-index", String(natureIndex));
+    elements.gradeNatureFilter.closest("details").querySelector("span").textContent = natureTag || "全部";
     for (const btn of elements.gradeNatureFilter.querySelectorAll("[data-grade-nature]")) {
       const active = btn.dataset.gradeNature === selectedNatureFilter;
-      btn.classList.toggle("is-active", active);
-      btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
     }
   }
 

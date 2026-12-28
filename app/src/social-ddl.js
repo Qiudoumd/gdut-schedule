@@ -8,14 +8,6 @@ function socialDayIndexFromMs(ms = Date.now()) {
 }
 export const PARTNER_COLORS = ["rose", "teal", "purple", "orange", "sky", "indigo"];
 
-const SOCIAL_STD_BLOCKS = [
-  { startPeriod: 1, endPeriod: 2, label: "1-2节", clock: "08:30-10:05" },
-  { startPeriod: 3, endPeriod: 4, label: "3-4节", clock: "10:25-12:00" },
-  { startPeriod: 6, endPeriod: 7, label: "6-7节", clock: "14:40-16:15" },
-  { startPeriod: 8, endPeriod: 9, label: "8-9节", clock: "16:30-18:05" },
-  { startPeriod: 10, endPeriod: 11, label: "10-11节", clock: "19:00-20:35" },
-];
-
 const SOCIAL_WEEKDAY_MAP = {
   一: 1,
   二: 2,
@@ -373,6 +365,19 @@ function unpackExamTime(s, e) {
   return `${socialPad2(Math.floor(s / 60))}:${socialPad2(s % 60)}-${socialPad2(Math.floor(e / 60))}:${socialPad2(e % 60)}`;
 }
 
+// Optional CRC-16/CCITT-FALSE trailer for accidental copy errors.
+// Old G3 readers ignore trailing fields. This is not authentication.
+function shareContentCrc(bytes) {
+  let crc = 0xffff;
+  for (const b of bytes) {
+    crc ^= b << 8;
+    for (let i = 0; i < 8; i++) {
+      crc = ((crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0)) & 0xffff;
+    }
+  }
+  return crc;
+}
+
 export function encodeTimetableShareCode(
   courses,
   {
@@ -408,13 +413,15 @@ export function encodeTimetableShareCode(
       if (!w || d < 1 || d > 7 || s < 1 || s > 15 || e < s || e > 15) continue;
       const name = privacy ? "" : String(item?.name || "课程").trim().slice(0, 18);
       const room = privacy ? "" : String(item?.room || "").trim().slice(0, 14);
-      const key = `${d}|${s}|${e}|${name}|${room}`;
+      const times = packExamTime(item.startTime + "-" + item.endTime);
+      const key = JSON.stringify([d, s, e, name, room, times]);
       let entry = patternMap.get(key);
       if (!entry) {
         entry = {
           d,
           s,
           e,
+          times,
           nameIdx: privacy ? 0 : internStr(name),
           roomIdx: privacy ? 0 : internStr(room),
           mask: 0,
@@ -460,7 +467,9 @@ export function encodeTimetableShareCode(
     ? Math.max(1, Math.min(65535, socialDayIndexFromMs(nowMs) + Math.round(ttl)))
     : 0;
   const out = [];
+  const timed = patterns.some(p => p.times);
   const flags =
+    64 | (timed ? 32 : 0) |
     (privacy ? 1 : 0) |
     (sem ? 2 : 0) |
     (patterns.length ? 4 : 0) |
@@ -516,6 +525,16 @@ export function encodeTimetableShareCode(
     }
   }
 
+  // Optional trailing times keep the original v3 course and exam records intact.
+  if (timed) {
+    for (const pattern of patterns) {
+      const [start, end] = pattern.times || [0, 0];
+      writeVarint(out, start);
+      writeVarint(out, end);
+    }
+  }
+  const crc = shareContentCrc(out);
+  out.push(crc & 255,crc >>> 8);
   const plainBytes = Uint8Array.from(out);
   const salt = socialRandomSalt(1)[0];
   const cipher = new Uint8Array(1 + plainBytes.length + 1);
@@ -549,6 +568,7 @@ function socialNormalizeDecodedCourses(rawRows, privacy) {
       startPeriod,
       endPeriod,
       periods,
+      ...(row[6] && row[7] ? { startTime: row[6], endTime: row[7] } : {}),
       name: privacy ? "TA 有课" : String(row[4] || "TA 课程").trim(),
       room: privacy ? "" : String(row[5] || "").trim(),
       source: "partner",
@@ -596,6 +616,7 @@ export function decodeTimetableShareCode(rawText, { nowMs = Date.now() } = {}) {
   }
   try {
     const arr = socialBase64UrlToBytes(v3Match[1]);
+    if (socialBytesToBase64Url(arr) !== v3Match[1]) throw new Error("密钥格式异常");
     if (arr.length < 4) throw new Error("密钥长度异常");
     const salt = arr[0];
     const bodyLen = arr.length - 2;
@@ -629,7 +650,16 @@ export function decodeTimetableShareCode(rawText, { nowMs = Date.now() } = {}) {
         strings.push(readStr(plain, ref));
       }
     }
+    // The encoder interns only labels referenced by an emitted course or exam.
+    const referencedLabels = new Set();
+    const readLabel = () => {
+      const index = readVarint(plain, ref);
+      if (index >= strings.length) throw new Error("密钥字段异常");
+      referencedLabels.add(index);
+      return strings[index];
+    };
     const rawCourseRows = [];
+    const patternRanges = [];
     if (hasCourses) {
       const patternCount = readVarint(plain, ref);
       for (let i = 0; i < patternCount; i += 1) {
@@ -653,8 +683,9 @@ export function decodeTimetableShareCode(rawText, { nowMs = Date.now() } = {}) {
             weeks.push(plain[ref.pos++]);
           }
         }
-        const name = privacy ? "" : strings[readVarint(plain, ref)] || "TA 课程";
-        const room = privacy ? "" : strings[readVarint(plain, ref)] || "";
+        const name = privacy ? "" : readLabel() || "TA 课程";
+        const room = privacy ? "" : readLabel() || "";
+        patternRanges.push([rawCourseRows.length, weeks.length]);
         for (const w of weeks) {
           rawCourseRows.push(privacy ? [w, weekday, startPeriod, endPeriod] : [w, weekday, startPeriod, endPeriod, name, room]);
         }
@@ -677,11 +708,31 @@ export function decodeTimetableShareCode(rawText, { nowMs = Date.now() } = {}) {
           date = readStr(plain, ref);
           time = readStr(plain, ref);
         }
-        const courseName = privacy ? "TA 考试" : strings[readVarint(plain, ref)] || "TA 考试";
-        const location = privacy ? "" : strings[readVarint(plain, ref)] || "";
+        const courseName = privacy ? "TA 考试" : readLabel() || "TA 考试";
+        const location = privacy ? "" : readLabel() || "";
         rawExamRows.push([date, time, courseName, location]);
       }
     }
+    if (flags & 32) {
+      for (const [row, count] of patternRanges) {
+        const start = readVarint(plain, ref);
+        const end = readVarint(plain, ref);
+        if (start >= end || end >= 1440) continue;
+        const [a, b] = unpackExamTime(start, end).split("-");
+        for (let j = row; j < row + count; j++) {
+          rawCourseRows[j][6] = a;
+          rawCourseRows[j][7] = b;
+        }
+      }
+    }
+    if (flags & 64) {
+      const end=ref.pos;
+      if (plain.length !== end+2 || shareContentCrc(plain.subarray(0,end)) !== (plain[end] | (plain[end+1]<<8))) {
+        throw new Error("分享码内容校验失败，请重新复制");
+      }
+      ref.pos += 2;
+    }
+    if (referencedLabels.size !== strings.length || ref.pos !== plain.length) throw new Error("密钥长度异常");
     const courses = socialNormalizeDecodedCourses(rawCourseRows, privacy);
     const exams = socialNormalizeDecodedExams(rawExamRows, privacy);
     if (!courses.length && !exams.length) {
@@ -699,26 +750,4 @@ export function decodeTimetableShareCode(rawText, { nowMs = Date.now() } = {}) {
   } catch (err) {
     throw new Error(err?.message?.includes("校验") || err?.message?.includes("有效") ? err.message : "密钥解析失败，请确认完整复制后再试");
   }
-}
-
-export function computeMutualFreeBlocks(myWeekCourses, partnerWeekCourses, weekday) {
-  const day = Number(weekday);
-  const occupied = new Set();
-  for (const list of [myWeekCourses || [], partnerWeekCourses || []]) {
-    for (const item of list) {
-      if (Number(item?.weekday) !== day) continue;
-      const start = Number(item?.startPeriod);
-      const end = Number(item?.endPeriod || item?.startPeriod);
-      if (!start || end < start) continue;
-      for (let p = start; p <= end; p += 1) {
-        occupied.add(p);
-      }
-    }
-  }
-  return SOCIAL_STD_BLOCKS.filter((block) => {
-    for (let p = block.startPeriod; p <= block.endPeriod; p += 1) {
-      if (occupied.has(p)) return false;
-    }
-    return true;
-  });
 }

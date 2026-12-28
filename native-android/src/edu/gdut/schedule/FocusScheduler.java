@@ -72,9 +72,9 @@ public final class FocusScheduler {
             int id = event.optInt("notificationId", 0);
             if (id > 0) notificationIds.put(id);
         }
-        Set<Integer> nextIds = notificationIdSet(notificationIds);
-        cancelStaleNotifications(context, nextIds);
-        editor.putString(EVENTS, saved.toString())
+        cancelStaleNotifications(context, events);
+        editor.putLong(REVISION, preferences.getLong(REVISION, 0L) + 1L)
+            .putString(EVENTS, saved.toString())
             .putString(NOTIFICATION_IDS, notificationIds.toString())
             .apply();
         scheduleAll(context, events, previousSlots);
@@ -103,9 +103,9 @@ public final class FocusScheduler {
             int id = event.optInt("notificationId", 0);
             if (id > 0) notificationIds.put(id);
         }
-        Set<Integer> nextIds = notificationIdSet(notificationIds);
-        cancelStaleNotifications(context, nextIds);
-        editor.putString(EVENTS, saved.toString())
+        cancelStaleNotifications(context, events);
+        editor.putLong(REVISION, preferences.getLong(REVISION, 0L) + 1L)
+            .putString(EVENTS, saved.toString())
             .putString(NOTIFICATION_IDS, notificationIds.toString())
             .apply();
         scheduleAll(context, events, previousSlots);
@@ -860,6 +860,7 @@ public final class FocusScheduler {
 
     private static List<JSONObject> parseAndFilter(String raw) {
         List<JSONObject> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
         long now = System.currentTimeMillis();
         try {
             JSONArray array = new JSONArray(raw == null ? "[]" : raw);
@@ -873,6 +874,8 @@ public final class FocusScheduler {
                 // disappears exactly when the class starts.
                 if (startAt <= 0 || endAt < startAt || expireAt <= now) continue;
                 if (expireAt > now + LATEST_EVENT_MS) continue;
+                String key = event.optString("id", "");
+                if (!key.isEmpty() && !seen.add(event.optString("kind","course") + ":" + key)) continue;
                 result.add(event);
             }
         } catch (Exception ignored) {}
@@ -939,7 +942,16 @@ public final class FocusScheduler {
         return result;
     }
 
-    private static void cancelStaleNotifications(Context context, Set<Integer> nextIds) {
+    private static void cancelStaleNotifications(Context context, List<JSONObject> events) {
+        // A retained ID may now be scheduled for later after the lead time changed.
+        long now = System.currentTimeMillis();
+        Set<Integer> nextIds = new HashSet<>();
+        for (JSONObject event : events) {
+            long notifyAt = event.optLong("notifyAt", event.optLong("startAt") - LEAD_MS);
+            if (notifyAt <= now && now < event.optLong("expireAt", event.optLong("endAt"))) {
+                nextIds.add(event.optInt("notificationId"));
+            }
+        }
         SharedPreferences preferences =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         Set<Integer> previousIds = new HashSet<>();
@@ -961,8 +973,17 @@ public final class FocusScheduler {
             }
             return;
         }
+        Set<Integer> active = new HashSet<>();
+        try {
+            for (StatusBarNotification item : manager.getActiveNotifications()) active.add(item.getId());
+        } catch (RuntimeException unavailable) {
+            active.addAll(previousIds);
+        }
         for (int id : previousIds) {
-            if (!nextIds.contains(id)) manager.cancel(id);
+            if (!nextIds.contains(id) && active.contains(id)) FocusNotificationDispatcher.cancel(context, id);
+            else if (!nextIds.contains(id) && active.contains(WearableRelayHelper.relayId(id))) {
+                manager.cancel(WearableRelayHelper.relayId(id));
+            }
         }
     }
 
@@ -979,6 +1000,7 @@ public final class FocusScheduler {
             context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE),
             now
         );
+        java.util.Map<Integer,String> displayed = CourseReminderReceiver.displayedEvents(context);
         int scheduledCount = 0;
         long lastScheduledNotifyAt = 0;
         long firstOverflowNotifyAt = Long.MAX_VALUE;
@@ -996,8 +1018,9 @@ public final class FocusScheduler {
                 continue;
             }
             int eventBase = REQUEST_BASE + scheduledCount * REQUEST_STRIDE;
-            long showAt = Math.max(notifyAt, now + 1000L);
-            if (showAt < expireAt) {
+            long showAt = Math.max(notifyAt, now);
+            boolean alreadyShown = notifyAt <= now && event.toString().equals(displayed.get(event.optInt("notificationId")));
+            if (!alreadyShown && showAt < expireAt) {
                 setExact(alarms, showAt, showIntent(context, event, eventBase));
             }
 
@@ -1005,7 +1028,7 @@ public final class FocusScheduler {
                 long updateAt = showAt + UPDATE_INTERVAL_MS;
                 if (startAt > showAt && updateAt >= startAt) updateAt = startAt;
                 if (updateAt > now && updateAt < expireAt) {
-                    setExact(
+                    setCountdown(
                         alarms,
                         updateAt,
                         updateIntent(context, event, eventBase + 1)
@@ -1093,6 +1116,19 @@ public final class FocusScheduler {
             alarms.cancel(existing);
             existing.cancel();
         }
+    }
+
+    static void scheduleWidgetCourseEnd(Context context, int minute) {
+        AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (alarms == null) return;
+        java.util.Calendar end = java.util.Calendar.getInstance();
+        end.set(java.util.Calendar.HOUR_OF_DAY, minute / 60);
+        end.set(java.util.Calendar.MINUTE, minute % 60);
+        end.set(java.util.Calendar.SECOND, 1);
+        end.set(java.util.Calendar.MILLISECOND, 0);
+        Intent intent = new Intent(context, CourseReminderReceiver.class)
+            .setAction(CourseReminderReceiver.ACTION_WIDGET_MIDNIGHT_REFRESH);
+        setExact(alarms, end.getTimeInMillis(), pendingBroadcast(context, intent, 49201));
     }
 
     static void scheduleNextMidnightWidgetRefresh(Context context) {
@@ -1196,10 +1232,26 @@ public final class FocusScheduler {
         AlarmManager alarms =
             (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (alarms == null || nextAt >= expireAt) return;
-        setExact(alarms, nextAt, updateIntent(context, event, requestCode));
+        setCountdown(alarms, nextAt, updateIntent(context, event, requestCode));
+    }
+
+    private static final String REVISION = "schedule_revision";
+
+    static boolean isScheduleAlarm(String action) {
+        return CourseReminderReceiver.ACTION_SHOW.equals(action)
+            || CourseReminderReceiver.ACTION_UPDATE.equals(action)
+            || CourseReminderReceiver.ACTION_CANCEL.equals(action);
+    }
+
+    static synchronized boolean isCurrentAlarm(Context context, Intent intent) {
+        return intent.getLongExtra(REVISION, 0L) ==
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(REVISION, 0L);
     }
 
     private static PendingIntent pendingBroadcast(Context context, Intent intent, int requestCode) {
+        if (isScheduleAlarm(intent.getAction())) {
+            intent.putExtra(REVISION, context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(REVISION, 0L));
+        }
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         return PendingIntent.getBroadcast(context, requestCode, intent, flags);
@@ -1257,6 +1309,15 @@ public final class FocusScheduler {
         intent.setAction(CourseReminderReceiver.ACTION_CANCEL);
         intent.putExtra(CourseReminderReceiver.EXTRA_NOTIFICATION_ID, notificationId);
         return pendingBroadcast(context, intent, requestCode);
+    }
+
+    // Countdown ticks must not use the idle wake-up allowance needed by show/cancel.
+    private static void setCountdown(AlarmManager alarms, long at, PendingIntent intent) {
+        try {
+            alarms.setExact(AlarmManager.RTC, at, intent);
+        } catch (RuntimeException denied) {
+            try { alarms.set(AlarmManager.RTC, at, intent); } catch (RuntimeException ignored) {}
+        }
     }
 
     private static void setExact(AlarmManager alarms, long at, PendingIntent intent) {

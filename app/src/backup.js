@@ -65,7 +65,7 @@ export function buildBackupPayload({
   };
 }
 
-export function parseBackupPayload(rawText) {
+export function parseBackupPayload(rawText, { localRecovery = false } = {}) {
   let parsed;
   try {
     parsed = JSON.parse(String(rawText || "").replace(/^\uFEFF/, "").trim());
@@ -79,7 +79,7 @@ export function parseBackupPayload(rawText) {
     throw new Error("这不是广工课表的备份文件");
   }
   const schemaVersion = Number(parsed.schemaVersion);
-  if (!Number.isFinite(schemaVersion) || schemaVersion < 1 || schemaVersion > BACKUP_SCHEMA_VERSION) {
+  if (!Number.isInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > BACKUP_SCHEMA_VERSION) {
     throw new Error("备份文件版本不受支持");
   }
   const rawData = parsed.data;
@@ -87,6 +87,30 @@ export function parseBackupPayload(rawText) {
     throw new Error("备份文件缺少数据内容");
   }
 
+  const collections=["rawSchoolCourses","customCourseRules","hiddenSchoolCourses","officialExams","customExams","tasks","grades"];
+  // Validate both spellings before resolving the legacy alias. Null is not an empty list.
+  for(const key of ["rawSchoolCourses","schoolCourses"]){
+    if(Object.prototype.hasOwnProperty.call(rawData,key)&&!Array.isArray(rawData[key]))
+      throw new Error("备份内容缺失或损坏："+key);
+  }
+  const content=collections.map(k=>k==="rawSchoolCourses"?rawData[k]??rawData.schoolCourses:rawData[k]);
+  for(const [i,list] of content.entries()){
+    if(list===undefined)continue;
+    if(!Array.isArray(list)||list.some(v=>!(i===2&&typeof v==="string")&&(!v||typeof v!=="object"||Array.isArray(v))))
+      throw new Error("备份内容缺失或损坏："+collections[i]);
+  }
+  for(const key of ["courseNotes","reminderSettings","automationSettings","anchor"]){
+    const value=rawData[key];
+    if(value!=null&&(typeof value!=="object"||Array.isArray(value)))throw new Error("备份内容损坏："+key);
+  }
+  if(Object.entries(rawData.courseNotes||{}).some(([name,text])=>!name.trim()||typeof text!=="string"||!text.trim()))
+    throw new Error("备份课程笔记格式错误");
+  // Only internal snapshots can represent an empty library before the first import.
+  const emptySnapshot=localRecovery && collections.every(k=>Array.isArray(rawData[k])) &&
+    ["system","light","dark"].includes(rawData.themeMode) && ["auto","show","hide"].includes(rawData.weekendMode);
+  if(!emptySnapshot&&!content.some(list=>list?.length)&&!Object.keys(rawData.courseNotes||{}).length)
+    throw new Error("备份没有可恢复的记录，已保留本地数据");
+  if(rawData.semester&&!/^\d{6}$/.test(rawData.semester))throw new Error("备份学期无效");
   const rawSchoolCourses = backupCloneArray(rawData.rawSchoolCourses ?? rawData.schoolCourses);
   const customCourseRules = backupCloneArray(rawData.customCourseRules);
   const hiddenSchoolCourses = backupCloneArray(rawData.hiddenSchoolCourses);
@@ -115,6 +139,13 @@ export function parseBackupPayload(rawText) {
 
   return {
     exportedAt: typeof parsed.exportedAt === "string" ? parsed.exportedAt : "",
+    supplied:Object.keys(rawData).filter(k=>{
+      const school=Array.isArray(rawData.rawSchoolCourses)||Array.isArray(rawData.schoolCourses);
+      if(["semester","anchor","fetchedAt","hiddenSchoolCourses"].includes(k))return school;
+      if(k==="examFetchedAt")return Array.isArray(rawData.officialExams);
+      if(k==="gradeFetchedAt")return Array.isArray(rawData.grades);
+      return true;
+    }),
     summary: {
       schoolCourseCount: rawSchoolCourses.length,
       customCourseCount: customCourseRules.length,

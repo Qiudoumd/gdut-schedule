@@ -40,6 +40,16 @@ public class CourseReminderReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
+        if (FocusScheduler.isScheduleAlarm(intent.getAction())) {
+            synchronized (FocusScheduler.class) {
+                if (FocusScheduler.isCurrentAlarm(context, intent)) handleIntent(context, intent);
+            }
+        } else {
+            handleIntent(context, intent);
+        }
+    }
+
+    private void handleIntent(Context context, Intent intent) {
         try {
             String action = intent.getAction();
             if (AutoDndHelper.ACTION_DND_ON.equals(action)) {
@@ -150,7 +160,10 @@ public class CourseReminderReceiver extends BroadcastReceiver {
                     if (isExpired(event) || FocusScheduler.isEventDismissed(context, event.optString("id", ""))) {
                         FocusNotificationDispatcher.cancel(context, notificationId);
                     } else {
-                        showEvent(context, event, notificationId);
+                        if (event.optLong("notifyAt", 0) > System.currentTimeMillis()) return;
+                        if (!event.toString().equals(displayedEvents(context).get(notificationId))) {
+                            showEvent(context, event, notificationId);
+                        }
                     }
                 }
                 if (WidgetDataStore.needsRefreshForToday(context)) {
@@ -198,6 +211,33 @@ public class CourseReminderReceiver extends BroadcastReceiver {
         } catch (Exception ignored) {
             // A malformed alarm must never crash the app.
         }
+    }
+
+    private static final String EVENT_SNAPSHOT = "gdut.event.snapshot";
+
+    static java.util.Map<Integer,String> displayedEvents(Context context) {
+        java.util.Map<Integer,String> active = new java.util.HashMap<>();
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) try {
+            for (android.service.notification.StatusBarNotification item : manager.getActiveNotifications()) {
+                String snapshot = item.getNotification().extras.getString(EVENT_SNAPSHOT);
+                if (snapshot != null) active.put(item.getId(), snapshot);
+            }
+        } catch (RuntimeException ignored) {}
+        return active;
+    }
+
+    static void attachExpiry(Notification.Builder builder, JSONObject event) {
+        long expiry = event.optLong("expireAt", event.optLong("endAt", 0));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && expiry > 0) {
+            builder.setTimeoutAfter(Math.max(1L, expiry - System.currentTimeMillis()));
+        }
+    }
+
+    static void attachSchedule(Notification.Builder builder, JSONObject event) {
+        if (event == null || event.optInt("notificationId") <= 0) return;
+        builder.getExtras().putString(EVENT_SNAPSHOT, event.toString());
+        attachExpiry(builder, event);
     }
 
     private static boolean isNotificationActive(Context context, int notificationId) {
@@ -252,6 +292,20 @@ public class CourseReminderReceiver extends BroadcastReceiver {
         silentChannel.setSound(null, null);
         silentChannel.enableVibration(false);
         manager.createNotificationChannel(silentChannel);
+    }
+
+    static final String COURSE_TARGET = "edu.gdut.schedule.COURSE_TARGET";
+
+    static PendingIntent courseIntent(Context context, JSONObject course, String date, int slot) {
+        if (course == null || date.isEmpty()) return appIntent(context);
+        Intent launch = new Intent(context, MainActivity.class);
+        launch.setAction(COURSE_TARGET + "." + slot);
+        launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        launch.putExtra(COURSE_TARGET, new org.json.JSONArray()
+            .put(date).put(course.optInt("startPeriod")).put(course.optString("name"))
+            .put(course.optString("room")).put(course.optString("teacher")).put(course.optBoolean("group",false)).toString());
+        return PendingIntent.getActivity(context, slot, launch,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     static PendingIntent appIntent(Context context) {
@@ -342,6 +396,11 @@ public class CourseReminderReceiver extends BroadcastReceiver {
     ) {
         if (builder == null || context == null || event == null) return;
         if (!"course".equals(event.optString("kind", "course"))) return;
+        JSONObject target = event.optJSONObject("courseTarget");
+        if (target != null) {
+            builder.setContentIntent(courseIntent(context, target,
+                event.optString("dateKey", ""), notificationId));
+        }
         if (AutoDndHelper.isGlobalEnabled(context)) return;
 
         long now = System.currentTimeMillis();

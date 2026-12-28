@@ -413,6 +413,7 @@ public class MainActivity extends Activity {
                     pageTrusted = isTrustedAppUrl(url);
                     if (pageTrusted) {
                         pageFinishedOnce = true;
+                        openRequestedCourse();
                         flushDeferredEvent();
                         view.postDelayed(
                             MainActivity.this::registerNotificationPermission,
@@ -478,7 +479,140 @@ public class MainActivity extends Activity {
 
     private volatile boolean dialogOpen = false;
 
+    // Use an isolated school-only reader. It has no native JS interface or visible window.
+    private final java.util.Map<String, AcademicReader> academicReaders = new java.util.HashMap<>();
+
+    private final class AcademicReader extends WebViewClient implements Runnable {
+        private final String kind, requestId;
+        private final android.os.Handler timer = new android.os.Handler(android.os.Looper.getMainLooper());
+        private WebView reader;
+
+        AcademicReader(String kind, String requestId) { this.kind = kind; this.requestId = requestId; }
+
+        void start() {
+            try {
+                reader = new WebView(MainActivity.this);
+                reader.getSettings().setAllowFileAccess(false);
+                reader.getSettings().setAllowContentAccess(false);
+                reader.getSettings().setJavaScriptEnabled(true);
+                reader.getSettings().setDomStorageEnabled(true);
+                reader.getSettings().setSupportMultipleWindows(true);
+                reader.setWebViewClient(this);
+                reader.layout(0, 0, 1280, 900);
+                timer.postDelayed(() -> finish(null, "教务查询超时，请稍后重试"), 25000);
+                reader.loadUrl(BASE_URL + ("cet".equals(kind) ? "/xskjcjxx!kjcjList.action" : "/xsjxjhxx!xsjxjhList.action"));
+            } catch (RuntimeException e) {
+                finish(null, "无法启动查询，请重试");
+            }
+        }
+
+        @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+            if (url != null && url.startsWith(BASE_URL + "/")) return false;
+            timer.post(() -> finish(null, "请在应用内重新登录教务后再查询"));
+            return true;
+        }
+
+        @Override public void onPageFinished(WebView view, String url) {
+            if (reader == null) return;
+            if (url == null || !url.startsWith(BASE_URL + "/")) {
+                finish(null, "请在应用内重新登录教务后再查询");
+                return;
+            }
+            timer.removeCallbacks(this);
+            timer.postDelayed(this, 400);
+        }
+
+        @Override public void run() {
+            if (reader == null || destroyed) return;
+            if (reader.getUrl() == null || !reader.getUrl().startsWith(BASE_URL + "/")) {
+                finish(null, "请在应用内重新登录教务后再查询");
+                return;
+            }
+            boolean cet = "cet".equals(kind);
+            String script = "(kind=>{\nconst origin=\"https://jxfw.gdut.edu.cn\";\nif(location.origin!==origin)return;\nif(document.querySelector(\"input[type=password]\"))return \"login\";\nconst cet=kind===\"cet\";\nif(location.pathname!==(cet?\"/xskjcjxx!kjcjList.action\":\"/xsjxjhxx!xsjxjhList.action\"))return;\nconst state=globalThis.__gdutRead||(globalThis.__gdutRead={rows:[],plans:[],index:0,page:1});\nconst frame=state.frame;\nconst w=frame?frame.contentWindow:window;\nif(frame&&w.location.pathname!==\"/xsjxjhxx!jxjhKc.action\")return;\nconst doc=w.document;\nconst field=c=>c.getAttribute(\"field\")||c.getAttribute(\"data-field\")||(c.getAttribute(\"aria-describedby\")||\"\").split(\"_\").pop();\nconst required=cet?\"kjkcmc\":frame?\"kcmc\":\"jhlxmc\";\nconst clean=v=>String(v??\"\").trim().replace(/^--$/,\"\");\nlet data=[],page=1,pages=1,advance,ready=false;\nfor(const t of doc.querySelectorAll(\"table\")){\n if(t.grid&&t.p&&t.p.colModel.some(c=>c.name===required)){\n   if(t.grid.hDiv?.loading||!t.p.lastpage&&t.p.records!==0)return;\n   page=Number(t.p.page);pages=Number(t.p.lastpage);\n   advance=n=>w.jQuery(t).trigger(\"reloadGrid\",[{page:n}]);\n   ready=!!t.p.lastpage||!!t.p._index;\n   break;\n }\n if(w.jQuery?.data(t,\"datagrid\")){\n   const grid=w.jQuery(t),opts=grid.datagrid(\"options\");\n   if(![...opts.columns,...(opts.frozenColumns||[])].flat().some(c=>c.field===required))continue;\n   const result=grid.datagrid(\"getData\");\n   if(!result?.rows)return;\n   data=result.rows;page=opts.pageNumber||1;pages=opts.pagination?Math.ceil(result.total/opts.pageSize):1;\n   advance=n=>grid.datagrid(\"gotoPage\",n);\n   ready=data.length>0||!!doc.querySelector(\".pagination-info\")?.textContent.match(/共\\s*0\\s*条/);\n   break;\n }\n}\nif(!data.length){\n for(const tr of doc.querySelectorAll(\"tr\")){\n   const cells=Array.from(tr.cells||[]);\n   if(!cells.some(c=>c.tagName===\"TD\"&&field(c)===required))continue;\n   const row={};\n   for(const c of cells)if(field(c))row[field(c)]=clean(c.textContent);\n   if(!row.jxjhdm&&tr.classList.contains(\"jqgrow\"))row.jxjhdm=tr.id;\n   if(row[required])data.push(row);\n }\n}\nif(!data.length&&!(ready&&cet&&/共\\s*0\\s*条|没有记录|暂无数据/.test(doc.body.innerText)))return;\nif(page!==state.page)return;\nconst sig=JSON.stringify(data);\nif(state.last===sig)return;\nstate.last=sig;\nfor(const r of data){\n if(!state.student&&/^\\d{7,16}$/.test(clean(r.xh)))state.student=clean(r.xh);\n if(cet){\n   if(/英语[四六]级|CET[- ]?[46]/i.test(r.kjkcmc))state.rows.push([\"kjkcmc\",\"kssj\",\"zcj\",\"xm1cj\",\"xm2cj\",\"xm3cj\",\"xm4cj\",\"xm5cj\",\"xnxqmc\"].map(k=>clean(r[k])));\n }else if(!frame){\n   const type=clean(r.jhlxmc),title=clean(r.sydx),id=clean(r.jxjhdm);\n   if(/公选/.test(type+title)||!/培养方案|主修|辅修|双学位|第二专业|微专业/.test(type))continue;\n   if(!id)return \"missingPlan\";\n   if(!state.plans.some(p=>p.id===id))state.plans.push({type,title,id});\n }else{\n   const p=state.plans[state.index];\n   state.rows.push([p.type,p.title,...[\"kcbh\",\"kcmc\",\"xf\",\"xdfsmc\",\"kkxqmc1\",\"kcflmc\",\"jhfxmc\"].map(k=>clean(r[k]))]);\n }\n}\nif(page<pages){\n if(page>=32||!advance)return \"incomplete\";\n state.page++;advance(state.page);return;\n}\nif(!cet){\n if(!state.plans.length)return \"missingPlan\";\n if(frame){frame.remove();state.index++}\n const plan=state.plans[state.index];\n if(plan){\n   state.page=1;state.last=\"\";\n   const f=state.frame=document.createElement(\"iframe\");\n   f.width=1200;f.height=800;\n   f.src=origin+\"/xsjxjhxx!jxjhKc.action?jxjhdm=\"+encodeURIComponent(plan.id);\n   document.body.appendChild(f);return;\n }\n}\nconst cols=cet?[\"考级课程\",\"考试时间\",\"总成绩\",\"听力成绩\",\"阅读成绩\",\"写作成绩\",\"综合成绩\",\"口语成绩\",\"学年学期\"]:[\"计划类型\",\"培养计划\",\"课程编号\",\"课程名称\",\"学分\",\"课程性质\",\"开课学期\",\"课程分类\",\"模块方向\"];\nconst s=JSON.stringify({cols,rows:state.rows,student:state.student,confirmed:true});\nreturn s.length<450000?s:\"incomplete\";\n})" + (cet ? "('cet')" : "('plan')");
+            reader.evaluateJavascript(script, value -> {
+                if (reader == null) return;
+                try {
+                    Object result = new org.json.JSONTokener(value).nextValue();
+                    if ("missingPlan".equals(result)) {
+                        finish(null, "未找到可读取的专业培养方案");
+                        return;
+                    }
+                    if ("incomplete".equals(result)) {
+                        finish(null, "教务未返回完整列表，已保留原记录");
+                        return;
+                    }
+                    if ("login".equals(result)) {
+                        finish(null, "登录已过期，请在应用内重新登录教务");
+                        return;
+                    }
+                    if (result instanceof String && ((String)result).startsWith("{")) {
+                        JSONObject table = new JSONObject((String)result);
+                        String student = table.optString("student", "");
+                        table.remove("student");
+                        if (student.matches("[0-9]{7,16}")) {
+                            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                                .digest(("gdut-academic:" + student).getBytes("UTF-8"));
+                            table.put("owner", android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP));
+                        }
+                        finish(table.toString(), null);
+                        return;
+                    }
+                } catch (Exception ignored) {}
+                timer.removeCallbacks(this);
+                timer.postDelayed(this, 600);
+            });
+        }
+
+        void finish(String rows, String error) {
+            if (academicReaders.get(kind) != this) return;
+            dispose();
+            if (!destroyed && isTrustedPage())
+                postEvent("gdut-academic", requestId, rows != null, rows, error);
+        }
+
+        void dispose() {
+            timer.removeCallbacksAndMessages(null);
+            if (academicReaders.get(kind) == this) academicReaders.remove(kind);
+            WebView old = reader;
+            reader = null;
+            if (old != null) {
+                old.setWebViewClient(null);
+                old.stopLoading();
+                old.destroy();
+            }
+        }
+    }
+
     private final class ScheduleBridge {
+        private static final int NOTES_REVISION = 2;
+
+        @JavascriptInterface
+        public boolean shouldShowReleaseNotes() {
+            try {
+                android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                android.content.SharedPreferences prefs = getSharedPreferences("release_notes", MODE_PRIVATE);
+                if (info.lastUpdateTime <= info.firstInstallTime) {
+                    prefs.edit().putInt("seen", info.versionCode).putInt("revision", NOTES_REVISION).apply();
+                    return false;
+                }
+                int seen = prefs.getInt("seen", 0);
+                return seen < info.versionCode || (seen == info.versionCode && prefs.getInt("revision", 0) < NOTES_REVISION);
+            } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void markReleaseNotesSeen() {
+            try {
+                int version = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+                getSharedPreferences("release_notes", MODE_PRIVATE).edit().putInt("seen", version).putInt("revision", NOTES_REVISION).apply();
+            } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+                // The package may have been removed during an update.
+            }
+        }
+
         @JavascriptInterface
         public void setDialogOpen(boolean open) {
             WebView view = webView;
@@ -980,7 +1114,17 @@ public class MainActivity extends Activity {
                     submitTask(
                         executor,
                         () -> {
-                            JSONObject result = AppUpdateHelper.checkForUpdate(appContext);
+                            JSONObject result = AppUpdateHelper.checkForUpdate(
+                                appContext,
+                                probe -> {
+                                    try {
+                                        JSONObject ev = new JSONObject(probe.toString());
+                                        ev.put("requestId", requestId);
+                                        ev.put("action", "probe");
+                                        dispatchCustomEvent("gdut-app-update", ev);
+                                    } catch (Exception ignored) {}
+                                }
+                            );
                             try {
                                 result.put("requestId", requestId);
                                 result.put("action", "check");
@@ -1808,6 +1952,25 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean serialAcademicReads() {
+            android.app.ActivityManager am=(android.app.ActivityManager)getSystemService(ACTIVITY_SERVICE);
+            return am==null || am.isLowRamDevice() || am.getMemoryClass()<=192;
+        }
+
+        @JavascriptInterface
+        public void openAcademic(String kind, String requestId) {
+            if (!"cet".equals(kind) && !"plan".equals(kind)) return;
+            runOnUiThread(() -> {
+                if (destroyed || webView == null || !isTrustedPage()) return;
+                AcademicReader previous = academicReaders.get(kind);
+                if (previous != null) previous.dispose();
+                AcademicReader next = new AcademicReader(kind, requestId);
+                academicReaders.put(kind, next);
+                next.start();
+            });
+        }
+
+        @JavascriptInterface
         public void openLogin() {
             WebView view = webView;
             if (view == null) return;
@@ -1995,82 +2158,110 @@ public class MainActivity extends Activity {
                                 };
                                 String activeSort = queryCandidates[0][0];
                                 int activePageSize = 500;
-                                Exception mainGradeError = null;
-                                try {
-                                    for (int page = 1; page <= 200; page++) {
-                                        JSONObject pageData = null;
-                                        if (page == 1) {
-                                            Exception lastError = null;
-                                            for (String[] candidate : queryCandidates) {
-                                                String sortKey = candidate[0];
-                                                int reqSize = Integer.parseInt(candidate[1]);
-                                                try {
-                                                    String response = requestPost(
-                                                        GRADE_API,
-                                                        "xnxqdm=&jhlxdm=&page=" + page
-                                                            + "&rows=" + reqSize
-                                                            + "&sort=" + sortKey
-                                                            + "&order=desc"
-                                                    );
-                                                    JSONObject parsed = parseJsonObjectResponse(response);
-                                                    if (parsed.optJSONArray("rows") == null) {
-                                                        lastError = new IllegalStateException("成绩接口未返回 rows 列表");
-                                                        continue;
-                                                    }
-                                                    pageData = parsed;
-                                                    activeSort = sortKey;
-                                                    activePageSize = reqSize;
-                                                    break;
-                                                } catch (Exception candidateError) {
-                                                    lastError = candidateError;
-                                                    String msg = candidateError.getMessage();
-                                                    if (msg != null && (msg.contains("登录") || msg.contains("过期") || msg.contains("认证"))) {
-                                                        throw candidateError;
-                                                    }
+                                boolean complete = false;
+                                for (int page = 1; page <= 200; page++) {
+                                    JSONObject pageData = null;
+                                    if (page == 1) {
+                                        Exception lastError = null;
+                                        for (String[] candidate : queryCandidates) {
+                                            String sortKey = candidate[0];
+                                            int reqSize = Integer.parseInt(candidate[1]);
+                                            try {
+                                                String response = requestPost(
+                                                    GRADE_API,
+                                                    "xnxqdm=&jhlxdm=&page=" + page
+                                                        + "&rows=" + reqSize
+                                                        + "&sort=" + sortKey
+                                                        + "&order=desc"
+                                                );
+                                                JSONObject parsed = parseJsonObjectResponse(response);
+                                                if (parsed.optJSONArray("rows") == null) {
+                                                    lastError = new IllegalStateException("成绩接口未返回 rows 列表");
+                                                    continue;
+                                                }
+                                                pageData = parsed;
+                                                activeSort = sortKey;
+                                                activePageSize = reqSize;
+                                                break;
+                                            } catch (Exception candidateError) {
+                                                lastError = candidateError;
+                                                String msg = candidateError.getMessage();
+                                                if (msg != null && (msg.contains("登录") || msg.contains("过期") || msg.contains("认证"))) {
+                                                    throw candidateError;
                                                 }
                                             }
-                                            if (pageData == null) {
-                                                throw lastError != null ? lastError : new IllegalStateException("成绩请求失败");
+                                        }
+                                        if (pageData == null) {
+                                            throw lastError != null ? lastError : new IllegalStateException("成绩请求失败");
+                                        }
+                                    } else {
+                                        String response = requestPost(
+                                            GRADE_API,
+                                            "xnxqdm=&jhlxdm=&page=" + page
+                                                + "&rows=" + activePageSize
+                                                + "&sort=" + activeSort
+                                                + "&order=desc"
+                                        );
+                                        pageData = parseJsonObjectResponse(response);
+                                    }
+                                    int reportedTotal = pageData.optInt("total", -1);
+                                    if (reportedTotal >= 0) total = Math.max(total, reportedTotal);
+                                    JSONArray pageRows = pageData.optJSONArray("rows");
+                                    if (pageRows == null) throw new IllegalStateException("成绩列表缺失，请重试");
+                                    int pageCount = pageRows.length();
+                                    for (int index = 0; index < pageCount; index++) {
+                                        rows.put(pageRows.get(index));
+                                    }
+                                    complete = total >= 0 ? rows.length() >= total : pageCount < Math.min(activePageSize, 50);
+                                    if (complete || pageCount == 0) break;
+                                }
+                                if (!complete) {
+                                    throw new IllegalStateException("成绩未读取完整，请重试");
+                                }
+                                // Merge only confirmed minor enrollments by grade ID.
+                                try {
+                                    String minorResp = requestPost(
+                                        GRADE_API,
+                                        "xnxqdm=&jhlxdm=02&page=1&rows=500&sort=" + activeSort + "&order=desc"
+                                    );
+                                    JSONObject minorData = parseJsonObjectResponse(minorResp);
+                                    JSONArray minorRows = minorData.optJSONArray("rows");
+                                    if (minorRows != null && minorRows.length() > 0) {
+                                        // A server may ignore the plan filter. Never manufacture plan metadata.
+                                        java.util.Map<String, JSONObject> byId = new java.util.HashMap<>();
+                                        for (int i = 0; i < rows.length(); i++) {
+                                            JSONObject item = rows.optJSONObject(i);
+                                            if (item == null) continue;
+                                            String id = item.optString("cjdm", "").trim();
+                                            if (!id.isEmpty()) byId.put(id, item);
+                                        }
+                                        for (int i = 0; i < minorRows.length(); i++) {
+                                            JSONObject item = minorRows.optJSONObject(i);
+                                            if (item == null) continue;
+                                            String id = item.optString("cjdm", "").trim();
+                                            String code = item.optString("jhlxdm", "").trim();
+                                            String plan = item.optString("jhlxmc", "").trim();
+                                            if (id.isEmpty() || plan.contains("主修")
+                                                || !("02".equals(code) || "2".equals(code) || plan.contains("辅修"))) continue;
+                                            JSONObject existing = byId.get(id);
+                                            if (existing == null) {
+                                                rows.put(item);
+                                                byId.put(id, item);
+                                            } else if (existing.optString("jhlxdm", "").trim().isEmpty()
+                                                    && existing.optString("jhlxmc", "").trim().isEmpty()) {
+                                                existing.put("jhlxdm", code);
+                                                existing.put("jhlxmc", plan);
                                             }
-                                        } else {
-                                            String response = requestPost(
-                                                GRADE_API,
-                                                "xnxqdm=&jhlxdm=&page=" + page
-                                                    + "&rows=" + activePageSize
-                                                    + "&sort=" + activeSort
-                                                    + "&order=desc"
-                                            );
-                                            pageData = parseJsonObjectResponse(response);
                                         }
-                                        int reportedTotal = pageData.optInt("total", -1);
-                                        if (reportedTotal >= 0) total = reportedTotal;
-                                        JSONArray pageRows = pageData.optJSONArray("rows");
-                                        int pageCount = pageRows == null ? 0 : pageRows.length();
-                                        for (int index = 0; index < pageCount; index++) {
-                                            rows.put(pageRows.get(index));
-                                        }
-                                        if (pageCount == 0) break;
-                                        if (total >= 0 && rows.length() >= total) break;
-                                        if (total < 0 && pageCount < Math.min(activePageSize, 50)) break;
                                     }
-                                } catch (Exception error) {
-                                    String msg = error.getMessage();
-                                    if (msg != null && (msg.contains("登录") || msg.contains("过期") || msg.contains("认证"))) {
-                                        throw error;
-                                    }
-                                    mainGradeError = error;
+                                } catch (Exception ignored) {
+                                    // Optional minor-track probe failure must not block normal grade sync.
                                 }
-                                int addedFromDetail = mergeGradeSplitDetails(rows);
-                                if (rows.length() == 0 && mainGradeError != null) {
-                                    throw mainGradeError;
-                                }
-                                int resolvedTotal = Math.max(total >= 0 ? total : rows.length(), rows.length());
-                                if (addedFromDetail > 0 && resolvedTotal < rows.length()) {
-                                    resolvedTotal = rows.length();
-                                }
+                                boolean detailsAvailable = mergeGradeSplitDetails(rows);
                                 JSONObject result = new JSONObject();
+                                result.put("detailsAvailable", detailsAvailable);
                                 result.put("rows", rows);
-                                result.put("total", resolvedTotal);
+                                result.put("total", rows.length());
                                 postEvent("gdut-grades", requestId, true, result.toString(), null);
                             } catch (Exception error) {
                                 String message = error.getMessage();
@@ -2245,9 +2436,8 @@ public class MainActivity extends Activity {
             || text.contains("未注册");
     }
 
-    private int mergeGradeSplitDetails(JSONArray gradeRows) {
-        if (gradeRows == null) return 0;
-        int addedCount = 0;
+    private boolean mergeGradeSplitDetails(JSONArray gradeRows) {
+        if (gradeRows == null) return false;
         try {
             JSONArray detailRows = new JSONArray();
             int total = -1;
@@ -2273,7 +2463,7 @@ public class MainActivity extends Activity {
                             // Try smaller page size fallback.
                         }
                     }
-                    if (pageData == null) return 0;
+                    if (pageData == null) return false;
                 } else {
                     String response = requestPost(
                         GRADE_DETAIL_API,
@@ -2293,7 +2483,7 @@ public class MainActivity extends Activity {
                 if (total >= 0 && detailRows.length() >= total) break;
                 if (total < 0 && pageCount < Math.min(pageSize, 50)) break;
             }
-            if (detailRows.length() == 0) return 0;
+            if (detailRows.length() == 0 || detailRows.length() < total) return false;
 
             java.util.HashMap<String, Integer> byCode = new java.util.HashMap<>();
             java.util.HashMap<String, Integer> byCourse = new java.util.HashMap<>();
@@ -2378,12 +2568,12 @@ public class MainActivity extends Activity {
                     clone.put("_scoreSource", "apply");
                 }
                 gradeRows.put(clone);
-                addedCount += 1;
             }
+            return true;
         } catch (Exception ignored) {
-            // Split-score details are best-effort; never fail main grade sync.
+            // Keep the main result and let the client recover matching cached details.
+            return false;
         }
-        return addedCount;
     }
 
     private void importBackgroundMedia(String requestId, Uri source) {
@@ -3108,14 +3298,14 @@ public class MainActivity extends Activity {
         return refreshed != null && !refreshed.isEmpty() ? refreshed : existingCookie;
     }
 
-    private void dispatchLoginEvent(String eventName) {
+    private void dispatchLoginEvent(String eventName, String owner) {
         WebView view = webView;
         if (destroyed || view == null) return;
         view.post(
             () -> {
                 if (destroyed || webView == null || !isTrustedPage()) return;
                 webView.evaluateJavascript(
-                    "window.dispatchEvent(new CustomEvent(" + JSONObject.quote(eventName) + "));",
+                    "window.dispatchEvent(new CustomEvent(" + JSONObject.quote(eventName) + ",{detail:{owner:" + JSONObject.quote(owner==null?"":owner) + "}}));",
                     null
                 );
             }
@@ -3142,7 +3332,7 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == LOGIN_REQUEST) {
             dispatchLoginEvent(
-                resultCode == RESULT_OK ? "gdut-login-success" : "gdut-login-cancel"
+                resultCode == RESULT_OK ? "gdut-login-success" : "gdut-login-cancel", data==null?null:data.getStringExtra("owner")
             );
             return;
         }
@@ -3303,6 +3493,16 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void openRequestedCourse() {
+        Intent intent = getIntent();
+        if (intent == null || !pageTrusted || !pageFinishedOnce || webView == null || destroyed) return;
+        String target = intent.getStringExtra(CourseReminderReceiver.COURSE_TARGET);
+        if (target == null || target.length() > 4096) return;
+        intent.removeExtra(CourseReminderReceiver.COURSE_TARGET);
+        webView.evaluateJavascript("window.onCourseTarget && window.onCourseTarget("
+            + org.json.JSONObject.quote(target) + ");", null);
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -3315,6 +3515,7 @@ public class MainActivity extends Activity {
         }
         WebView view = webView;
         if (destroyed || view == null || !pageTrusted || !pageFinishedOnce) return;
+        openRequestedCourse();
         if (WidgetDataStore.hasCompletedTaskIds(this)) {
             view.evaluateJavascript(
                 "window.onNativeTasksUpdated && window.onNativeTasksUpdated();",
@@ -3536,6 +3737,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        for (AcademicReader r : new java.util.ArrayList<>(academicReaders.values())) r.dispose();
         pageTrusted = false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             Api33Back.unregister(this, backInvokedCallback);

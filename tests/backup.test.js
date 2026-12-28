@@ -165,6 +165,37 @@ test("parseBackupPayload counts pending tasks via done flag and app.js avoids ba
   const applyBackupFn = appJs.match(/function applyRestoredBackup\(parsed\)[\s\S]*?\n\}/)?.[0] || "";
   const refreshBannerFn = appJs.match(/function refreshBackupAutoBanner\(\)[\s\S]*?\n\}/)?.[0] || "";
   assert.match(buildBackupFn, /ensureTasksLoaded\(\)/);
+  assert.doesNotMatch(applyBackupFn, /resetAcademicHistory|academicSync\.reset/);
   assert.match(applyBackupFn, /syncFocusSchedule\(\)/);
   assert.doesNotMatch(refreshBannerFn, /readClipboardBackupCandidate/);
+});
+
+test("拒绝空壳、错误类型和损坏的备份，记录旧备份缺失类别",()=>{
+ const parse=data=>parseBackupPayload(JSON.stringify({app:BACKUP_APP_ID,schemaVersion:2,data}));
+ for(const fields of [{rawSchoolCourses:null},{schoolCourses:null},{rawSchoolCourses:null,schoolCourses:[]},{rawSchoolCourses:[],schoolCourses:null}]){
+   assert.throws(()=>parse({...fields,tasks:[{title:"作业"}]}),/损坏/);
+ }
+ assert.deepEqual(parse({rawSchoolCourses:[],tasks:[{title:"作业"}]}).data.rawSchoolCourses,[]);
+ for(const data of [{},{courseNotes:"bad"},{courseNotes:[]},{courseNotes:{数学:" "}},{grades:[]},{grades:[null]},{tasks:"bad"},{tasks:[{}],grades:false}])assert.throws(()=>parse(data));
+ assert.deepEqual(parse({tasks:[{title:"作业"}]}).supplied,["tasks"]);
+});
+
+test("仅含待办的备份不能覆盖学期、周次和同步时间",()=>{
+ const parsed=parseBackupPayload(JSON.stringify({app:BACKUP_APP_ID,schemaVersion:2,data:{
+   semester:"202602",anchor:{week:3,monday:"2027-03-15"},fetchedAt:42,gradeFetchedAt:42,examFetchedAt:42,
+   tasks:[{title:"作业"}]
+ }}));
+ assert.deepEqual(parsed.supplied,["tasks"]);
+ const legacy=parseBackupPayload(JSON.stringify({app:BACKUP_APP_ID,schemaVersion:1,data:{
+   semester:"202602",schoolCourses:[{kcmc:"新课"}]
+ }}));
+ assert.ok(legacy.supplied.includes("semester"));
+});
+test("仅内部保护性快照可以恢复到只有设置的状态",()=>{
+ const text=JSON.stringify(buildBackupPayload({themeMode:"dark",weekendMode:"hide"}));
+ assert.throws(()=>parseBackupPayload(text),/没有可恢复/);
+ const local=parseBackupPayload(text,{localRecovery:true});
+ assert.equal(local.data.themeMode,"dark");
+ assert.equal(local.data.weekendMode,"hide");
+ assert.throws(()=>parseBackupPayload(JSON.stringify({app:BACKUP_APP_ID,schemaVersion:2,data:{}}),{localRecovery:true}));
 });

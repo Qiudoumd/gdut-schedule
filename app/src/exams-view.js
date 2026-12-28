@@ -46,6 +46,7 @@ export function examCardMarkup(exam, index, expandedExamIds) {
   const custom = exam.source === "custom";
   const partner = exam.source === "partner";
   const partnerLabel = state.partnerSchedule?.label || "TA";
+  const sharedDetails = appActions.partnerExamConflictText?.(exam);
   const detailsId = `exam-details-${index}`;
   const primaryExtras = [
     ["形式", exam.form],
@@ -85,6 +86,10 @@ export function examCardMarkup(exam, index, expandedExamIds) {
     </button>
     <div id="${detailsId}" class="exam-expanded-detail" ${expanded ? "" : "hidden"}>
       <div class="exam-detail-list">
+        ${sharedDetails ? `<div class="exam-detail-row">
+          <span>${escapeHtml(partnerLabel)} 的安排</span>
+          <strong>${escapeHtml(sharedDetails)}</strong>
+        </div>` : ""}
         <div class="exam-detail-row">
           <span>考试时间</span>
           <strong>${escapeHtml(exam.time || "时间待定")}</strong>

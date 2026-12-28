@@ -25,6 +25,7 @@
     <div class="app-shell">
       <header class="topbar">
         <div>
+          <button id="news-bell" type="button" class="icon-button" aria-label="本次更新公告"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 9a6 6 0 0 0-12 0c0 4.9-2.1 5.8-2.1 7.1 0 .5.4.9 1 .9h14.2a.94.94 0 0 0 1-.9C20.1 14.8 18 13.9 18 9ZM10 20a2.5 2.5 0 0 0 4 0M12 2v1"/></svg></button>
           <p class="eyebrow">GUANGDONG UNIVERSITY OF TECHNOLOGY</p>
           <h1 id="page-title">课表</h1>
         </div>
@@ -50,8 +51,73 @@
             <path d="M20 11a8.1 8.1 0 0 0-15.2-4M4 4v5h5m-5 4a8.1 8.1 0 0 0 15.2 4M20 20v-5h-5" />
           </svg>
         </button>
+        <div id="grade-tools" hidden>
+          <button id="grade-more" type="button" aria-label="成绩筛选" aria-expanded="false" aria-controls="grade-menu">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
+              <circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/>
+            </svg>
+          </button>
+          <div id="grade-menu" hidden>
+            <details name="grade-scope">
+              <summary>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9L12 4L22 9L12 14ZM6 11V17Q12 22 18 17V11M22 9V16"/></svg>
+                培养计划<span>全部</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+              </summary>
+              <div id="grade-track-filter" role="group" aria-label="按主修辅修筛选">
+                <button type="button" aria-pressed="true" data-grade-track="all">全部</button>
+                <button type="button" aria-pressed="false" data-grade-track="major">主修</button>
+                <button type="button" aria-pressed="false" data-grade-track="minor">辅修</button>
+              </div>
+            </details>
+            <details name="grade-scope">
+              <summary>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4Q8 3 12 6Q16 3 21 4V19Q16 18 12 21Q8 18 3 19ZM12 6V21"/></svg>
+                课程性质<span>全部</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+              </summary>
+              <div id="grade-nature-filter" role="group" aria-label="按课程性质筛选">
+                <button type="button" aria-pressed="true" data-grade-nature="all">全部</button>
+                <button type="button" aria-pressed="false" data-grade-nature="required">只看必修</button>
+                <button type="button" aria-pressed="false" data-grade-nature="elective">只看选修</button>
+              </div>
+            </details>
+            <button id="grade-reset" type="button" hidden>清除筛选</button>
+          </div>
+        </div>
       </header>
 
+      <div class="dialog-backdrop hidden" id="release-sheet" role="dialog" aria-modal="true" aria-labelledby="release-heading">
+        <div class="dialog">
+        <div class="news-heading"><span>广工课表　/　v3.1.1</span><button aria-label="关闭公告" class="dismiss-news"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+        <h2 id="release-heading">这次更新了什么？</h2>
+        <div class="n-switch" role="group" aria-label="公告分类"><button type="button" aria-pressed="true">新增功能</button><button type="button" aria-pressed="false">体验优化</button><button type="button" aria-pressed="false">问题修复</button></div>
+        <div class="news-body" tabindex="0">
+          <div class="n-list" >
+            <div class="n-item"><i><svg viewBox="0 0 24 24"><path d="m2 9 10-5 10 5-10 5zM6 11v6q6 5 12 0v-6M22 9v7"/></svg></i><div><b>学习计划与四六级</b><p>点「学业」右上角的三点，查看毕业进度和历次四六级成绩。</p></div></div>
+            <div class="n-item"><i><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M9 10v11m6-11v11"/></svg></i><div><b>历史课表</b><p>点课表上方的学期，回看往期课程和自定义安排。</p></div></div>
+            <div class="n-item"><i><svg viewBox="0 0 24 24"><path d="M4 5h10v14H4zM14 8h6v8h-6M7 9h4M7 13h4"/></svg></i><div><b>共享课表</b><p>课程重叠时，可点按切换叠卡，或上下同时查看。</p></div></div>
+            <div class="n-item"><i><svg viewBox="0 0 24 24"><path d="M5 10a7 7 0 0 1 14 0v5l2 2H3l2-2zM10 20q2 2 4 0"/></svg></i><div><b>提醒与桌面组件</b><p>「今日与明日」展示下一门课和明天首课，点按可看详情。</p></div></div>
+            <div class="n-item"><i><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg></i><div><b>自动备份</b><p>每天首次修改前自动备份，最多保留 7 份。可在「我的」恢复。</p></div></div></div>
+          <div class="n-list" hidden>
+            <div class="n-item"><div><b>学业入口</b><p>「成绩」更名为「学业」，更多功能统一放在右上角的三点菜单。</p></div></div>
+            <div class="n-item"><div><b>成绩筛选</b><p>主修、辅修与课程性质可分别筛选，切换后菜单保持展开。</p></div></div>
+            <div class="n-item"><div><b>课程详情</b><p>查看课程详情后可逐级返回，长列表上下边缘渐隐。</p></div></div>
+            <div class="n-item"><div><b>学期切换</b><p>切换学期前先确认，保留原课表和自定义课程。</p></div></div>
+            <div class="n-item"><div><b>共享课表</b><p>共享课表按实际时段显示半节课和连续多节课。</p></div></div>
+            <div class="n-item"><div><b>下载选源</b><p>发现新版后可手动选择下载源，查询专用线路单独标注。</p></div></div>
+            <div class="n-item"><div><b>提醒与组件</b><p>轻点课程提醒或桌面组件，直接查看课程详情。</p></div></div></div>
+          <div class="n-list" hidden>
+            <div class="n-item"><div><b>课程提醒</b><p>减少灵动岛提醒重复出现或未按时收回的情况。</p></div></div>
+            <div class="n-item"><div><b>主辅修识别</b><p>修复选修课被误归为辅修的问题。</p></div></div>
+            <div class="n-item"><div><b>学分统计</b><p>修正部分学习计划已修学分和在修状态显示异常。</p></div></div>
+            <div class="n-item"><div><b>页面闪烁</b><p>修复切换四六级成绩和学习计划筛选时的闪烁。</p></div></div>
+            <div class="n-item"><div><b>筛选动画</b><p>修复必修、选修的选中效果延迟显示。</p></div></div>
+            <div class="n-item"><div><b>课程时段</b><p>修正共享课表中部分课程的起止时间。</p></div></div>
+            <div class="n-item"><div><b>关闭弹窗</b><p>修复点击弹窗关闭按钮后残留的阴影。</p></div></div></div></div>
+        <button class="primary-button" id="read-news">知道了</button>
+        </div>
+      </div>
       <main>
         <section id="schedule-view" class="view-panel" aria-label="课表">
           <div class="hero-schedule">
@@ -86,15 +152,15 @@
             <span>点课程或蓝色考试块可查看详情</span>
           </div>
 
-          <div id="partner-bar" class="partner-bar hidden" aria-label="好友课表与共同空闲切换">
+          <div id="partner-bar" class="partner-bar hidden" aria-label="共享课表">
             <div id="partner-mode-seg" class="partner-mode-seg" role="tablist" aria-label="课表对比模式">
-              <button class="is-active" data-partner-mode="compare" type="button" role="tab" aria-selected="true">共同课程</button>
+              <button class="is-active" data-partner-mode="compare" type="button" role="tab" aria-selected="true">合并对比</button>
               <button data-partner-mode="me" type="button" role="tab" aria-selected="false">我的</button>
               <button data-partner-mode="ta" type="button" role="tab" aria-selected="false">仅看 TA</button>
             </div>
+            <button id="partner-layout" type="button" aria-label="切换为上下双卡" aria-pressed="false">叠卡切换</button>
             <button id="partner-manage-btn" class="partner-mgr-btn" type="button">分享/切换</button>
           </div>
-          <div id="partner-free-banner" class="partner-free-banner hidden" aria-live="polite"></div>
 
           <div class="timetable-card">
             <div id="timetable-grid" class="timetable-grid" aria-live="polite"></div>
@@ -208,7 +274,7 @@
           </div>
         </section>
 
-        <section id="grades-view" class="view-panel hidden" aria-label="成绩">
+        <section id="grades-view" class="view-panel hidden" aria-label="学业">
           <section class="grade-hero grade-hero-clean">
             <div class="grade-hero-head">
               <div class="grade-hero-copy">
@@ -232,12 +298,6 @@
                   </svg>
                 </button>
               </div>
-            </div>
-            <div id="grade-nature-filter" class="grade-nature-filter" role="tablist" aria-label="按课程性质筛选">
-              <span class="grade-nature-thumb" aria-hidden="true"></span>
-              <button class="grade-nature-btn is-active" type="button" role="tab" aria-selected="true" data-grade-nature="all">全部</button>
-              <button class="grade-nature-btn" type="button" role="tab" aria-selected="false" data-grade-nature="required">只看必修</button>
-              <button class="grade-nature-btn" type="button" role="tab" aria-selected="false" data-grade-nature="elective">只看选修</button>
             </div>
             <div class="grade-hero-stats">
               <div class="grade-stat-tile">
@@ -277,7 +337,7 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M9 11h6M9 15h4M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z" />
                 </svg>
-                <span>考试成绩</span>
+                <span>课程成绩</span>
               </button>
               <button
                 id="grade-analytics-toggle"
@@ -630,7 +690,7 @@
                   </svg>
                 </div>
                 <div>
-                  <p class="card-kicker">广东工业大学 · v3.1.0</p>
+                  <p class="card-kicker">广东工业大学 · v3.1.1</p>
                   <h2>我的课表</h2>
                   <p id="account-status" class="profile-status">未连接学校教务</p>
                 </div>
@@ -660,7 +720,7 @@
               <div class="app-update-copy">
                 <div class="app-update-title-line">
                   <strong>应用版本与更新</strong>
-                  <span id="app-update-pill" class="count-pill">v3.1.0</span>
+                  <span id="app-update-pill" class="count-pill">v3.1.1</span>
                 </div>
                 <p id="app-update-sub" class="settings-copy compact-copy">每次启动自动静默检查 · 国内实时加速源</p>
               </div>
@@ -1111,6 +1171,7 @@
                 </div>
                 <div class="mine-sub-actions">
                   <button id="backup-export-btn" class="primary-button" type="button">导出备份 (.json)</button>
+                  <button id="local-copies" class="quiet-button" type="button">自动备份</button>
                   <button id="backup-import-btn" class="quiet-button" type="button">导入恢复</button>
                 </div>
                 <div class="mine-sub-actions">
@@ -1142,7 +1203,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M5 20V10M12 20V4M19 20v-7M3 20h18" />
         </svg>
-        <span>成绩</span>
+        <span>学业</span>
       </button>
       <button class="dock-item" data-view="mine" type="button">
         <span class="dock-icon-badge-wrap">
@@ -1184,6 +1245,10 @@
           <div>
             <dt>教学班</dt>
             <dd id="course-classes"></dd>
+          </div>
+          <div id="partner-conflicts" class="hidden">
+            <dt>TA 的安排</dt>
+            <dd></dd>
           </div>
           <div id="course-content-row">
             <dt>课程内容</dt>
@@ -1965,10 +2030,35 @@
             </svg>
           </button>
         </div>
-        <p id="app-update-dialog-meta" class="app-update-dialog-meta"></p>
-        <div id="app-update-notes-box" class="app-update-notes-box">
-          <ul id="app-update-notes-list"></ul>
+        <p id="app-update-dialog-meta" class="app-update-dialog-meta hidden"></p>
+        <div class="app-update-ver-hero">
+          <div class="app-update-ver-compare">
+            <div class="app-update-ver-box">
+              <small>当前版本</small>
+              <strong id="app-update-ver-current">v3.1.1</strong>
+            </div>
+            <span class="app-update-ver-arrow" aria-hidden="true">→</span>
+            <div class="app-update-ver-box">
+              <small>远端最新</small>
+              <strong id="app-update-ver-remote">检测中…</strong>
+            </div>
+          </div>
+          <span id="app-update-status-pill" class="app-update-status-pill">探测中</span>
         </div>
+        <div id="app-update-notes-box" class="app-update-notes-box hidden">
+          <strong>本次更新</strong><ul id="app-update-notes-list"></ul>
+        </div>
+        <div class="app-update-probe-panel">
+          <button id="app-update-probe-toggle" class="app-update-probe-head" type="button" aria-expanded="true">
+            <span class="app-update-probe-head-left">
+              <span>多通道探测</span>
+              <span id="app-update-probe-summary" class="app-update-probe-summary">0 / 6 连通</span>
+            </span>
+            <span id="app-update-probe-chevron" class="app-update-probe-chevron">收起 ▴</span>
+          </button>
+          <div id="app-update-probe-list" class="app-update-probe-list" role="list"></div>
+        </div>
+        
         <div id="app-update-progress" class="app-update-progress hidden" aria-live="polite">
           <div class="app-update-progress-head">
             <span id="app-update-progress-status">正在下载更新…</span>

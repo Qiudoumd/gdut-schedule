@@ -8,6 +8,8 @@ const GRADE_FIELDS = {
   termCode: ["xnxqdm", "termCode"],
   termName: ["xnxqmc", "termName"],
   studyMode: ["xdfsmc", "studyMode"],
+  planCode: ["jhlxdm", "planCode"],
+  planName: ["jhlxmc", "planName"],
   courseCategory: ["kcdlmc", "courseCategory"],
   courseType: ["kcflmc", "courseType"],
   assessmentType: ["ksxzmc", "assessmentType"],
@@ -81,19 +83,25 @@ export function estimateScoreFromSplits(splits) {
   const weightedItems = splits.filter(
     (item) => Number.isFinite(item?.ratio) && item.ratio > 0,
   );
-  if (!weightedItems.length) return null;
+  if (weightedItems.length !== splits.length) return null;
   let ratioSum = 0;
   let weightedSum = 0;
   for (const item of weightedItems) {
     const num = gradeNumber(item.score);
-    if (!Number.isFinite(num)) return null;
+    if (!Number.isFinite(num) || num < 0 || num > 100) return null;
     ratioSum += item.ratio;
     weightedSum += num * item.ratio;
   }
-  const isPercentScale = ratioSum >= 99 && ratioSum <= 101;
-  const isDecimalScale = ratioSum >= 0.99 && ratioSum <= 1.01;
+  const isPercentScale = Math.abs(ratioSum - 100) < 0.000001;
+  const isDecimalScale = Math.abs(ratioSum - 1) < 0.000001;
   if (!isPercentScale && !isDecimalScale) return null;
-  const computed = Math.max(0, Math.round(weightedSum / ratioSum));
+  // A score inside its points budget may already be weighted. The two
+  // interpretations are indistinguishable without an official total.
+  for (const item of weightedItems) {
+    const score = gradeNumber(item.score);
+    if (item.ratio < ratioSum && score > 0 && score <= 100 * item.ratio / ratioSum) return null;
+  }
+  const computed = Math.round(weightedSum / ratioSum);
   return String(computed);
 }
 
@@ -194,12 +202,17 @@ function normalizeGrade(record) {
   const savedTermName = gradeField(record, GRADE_FIELDS.termName);
   const termName = savedTermName || termNameFromCode(termCode) || "学期未标注";
   const splits = normalizeGradeSplits(record);
-  const rawScore = gradeField(record, GRADE_FIELDS.score);
-  const incomingSource = cleanGradeText(record?._scoreSource ?? record?.scoreSource);
+  const official = cleanGradeText(record.zcj);
+  const hasOfficial = !isHiddenGradeScore(official);
+  const incomingSource = hasOfficial
+    ? (record._scoreSource === "apply" ? "apply" : "")
+    : cleanGradeText(record._scoreSource ?? record.scoreSource);
+  // Revalidate estimates written by older versions when loading the cache.
+  const rawScore = incomingSource === "estimated" ? "" : gradeField(record, GRADE_FIELDS.score);
   const rawScoreHidden = isHiddenGradeScore(rawScore);
   let score = rawScore;
-  let scoreSource = incomingSource;
-  if (rawScoreHidden) {
+  let scoreSource = incomingSource === "estimated" ? "" : incomingSource;
+  if (rawScoreHidden && !record.splitsFromCache) {
     const estimatedScore = estimateScoreFromSplits(splits);
     if (estimatedScore != null) {
       score = estimatedScore;
@@ -209,7 +222,7 @@ function normalizeGrade(record) {
 
   let gpaText = rawScoreHidden ? "" : gradeField(record, GRADE_FIELDS.gpa);
   let gpa = gradeNumber(gpaText);
-  let gpaEstimated = Boolean(record?.gpaEstimated);
+  let gpaEstimated = !rawScoreHidden && !hasOfficial && Boolean(record.gpaEstimated);
   if (
     gpa == null &&
     (scoreSource === "apply" || scoreSource === "estimated") &&
@@ -225,6 +238,15 @@ function normalizeGrade(record) {
     }
   }
   const creditText = gradeField(record, GRADE_FIELDS.credit);
+  const planCode = gradeField(record, GRADE_FIELDS.planCode);
+  const planName = gradeField(record, GRADE_FIELDS.planName);
+  const studyMode = gradeField(record, GRADE_FIELDS.studyMode);
+  const courseCategory = gradeField(record, GRADE_FIELDS.courseCategory);
+  const courseType = gradeField(record, GRADE_FIELDS.courseType);
+  const scoreNote = gradeField(record, GRADE_FIELDS.scoreNote);
+  const note = gradeField(record, GRADE_FIELDS.note);
+  const natureName = gradeField(record, ["kcxzmc","natureName"]);
+  const programTrack = gradeProgramTrack({planCode,planName,studyMode});
 
   return {
     course,
@@ -241,24 +263,31 @@ function normalizeGrade(record) {
     termName,
     termLabel: termLabelFromCode(termCode, termName),
     termSortKey: termSortKey(termCode, termName),
-    studyMode: gradeField(record, GRADE_FIELDS.studyMode),
-    courseCategory: gradeField(record, GRADE_FIELDS.courseCategory),
-    courseType: gradeField(record, GRADE_FIELDS.courseType),
+    studyMode,
+    natureName,
+    planCode,
+    planName,
+    programTrack,
+    courseCategory,
+    courseType,
     assessmentType: gradeField(record, GRADE_FIELDS.assessmentType),
     gradeMethod: gradeField(record, GRADE_FIELDS.gradeMethod),
     effective: gradeField(record, GRADE_FIELDS.effective),
     scoreCode: gradeField(record, GRADE_FIELDS.scoreCode),
-    scoreNote: gradeField(record, GRADE_FIELDS.scoreNote),
-    note: gradeField(record, GRADE_FIELDS.note),
+    scoreNote,
+    note,
     teacher: gradeField(record, GRADE_FIELDS.teacher),
     publishedAt: gradeField(record, GRADE_FIELDS.publishedAt),
     splits,
+    ...(record.splitsFromCache ? { splitsFromCache: true } : {}),
   };
 }
 
 function gradeDedupeKey(grade) {
+  const track = gradeProgramTrack(grade);
   if (grade.scoreCode) {
     return [
+      track,
       "code",
       grade.scoreCode,
       grade.termCode || grade.termName,
@@ -270,6 +299,7 @@ function gradeDedupeKey(grade) {
     ].join("|");
   }
   return [
+    track,
     grade.termCode || grade.termName,
     grade.courseCode,
     grade.course,
@@ -294,6 +324,23 @@ export function normalizeGrades(records) {
     normalized.push(grade);
   }
   return normalized;
+}
+
+export function recoverGradeDetails(current, previous) {
+  const saved = new Map();
+  for (const grade of previous) {
+    if (!grade.scoreCode || !grade.termCode || !grade.splits?.length) continue;
+    if (grade.scoreSource === "estimated" || isHiddenGradeScore(grade.score)) continue;
+    const key = gradeDedupeKey(grade);
+    saved.set(key, saved.has(key) ? null : grade);
+  }
+  return current.map(grade => {
+    if (grade.splits.length || !grade.scoreCode || grade.scoreSource === "estimated") return grade;
+    const old = saved.get(gradeDedupeKey(grade));
+    if (!old || old.score !== grade.score) return grade;
+    if (grade.publishedAt && old.publishedAt && grade.publishedAt !== old.publishedAt) return grade;
+    return { ...grade, splits: old.splits.map(part => ({ ...part })), splitsFromCache: true };
+  });
 }
 
 function isRetakeOrMakeup(grade) {
@@ -339,7 +386,7 @@ function selectActiveGradesForGpa(grades) {
   const byTermCourse = new Map();
   list.forEach((grade, index) => {
     if (!isGradeEffective(grade)) return;
-    const key = `${grade.termCode || grade.termName}::${grade.course}`;
+    const key = `${gradeProgramTrack(grade)}::${grade.termCode || grade.termName}::${grade.course}`;
     if (!byTermCourse.has(key)) byTermCourse.set(key, []);
     byTermCourse.get(key).push({ grade, index });
   });
@@ -358,7 +405,7 @@ function selectActiveGradesForGpa(grades) {
   list.forEach((grade, index) => {
     if (supersededIndexes.has(index) || !isGradeEffective(grade)) return;
     const creditKey = Number.isFinite(grade.credit) ? String(grade.credit) : "";
-    const key = `${grade.course}::${creditKey}`;
+    const key = `${gradeProgramTrack(grade)}::${grade.course}::${creditKey}`;
     if (!byCourseCredit.has(key)) byCourseCredit.set(key, []);
     byCourseCredit.get(key).push({ grade, index });
   });
@@ -454,14 +501,32 @@ export function groupGradesBySemester(grades) {
     }));
 }
 
+export function gradeProgramTrack(grade) {
+  // Never infer enrollment from course names, comments or cached derived flags.
+  const plan = cleanGradeText(grade?.planName);
+  if (/主修/.test(plan)) return "major";
+  if (/辅修/.test(plan)) return "minor";
+  const code = cleanGradeText(grade?.planCode);
+  if (code === "01" || code === "1") return "major";
+  if (code === "02" || code === "2") return "minor";
+  return /^辅修(专业)?$/.test(cleanGradeText(grade?.studyMode)) ? "minor" : "major";
+}
+
+export function hasMinorGrades(grades) {
+  return Array.isArray(grades) && grades.some((item) => gradeProgramTrack(item) === "minor");
+}
+
+export function filterGradesByTrack(grades, track = "all") {
+  const list = Array.isArray(grades) ? grades : [];
+  if (track !== "major" && track !== "minor") return list;
+  return list.filter((item) => gradeProgramTrack(item) === track);
+}
+
 export function gradeNature(grade) {
-  const primary = cleanGradeText(grade?.studyMode);
-  const combined = `${primary} ${cleanGradeText(grade?.courseCategory)} ${cleanGradeText(grade?.courseType)}`;
-  if (/必修/.test(primary) || (!primary && /必修/.test(combined))) {
-    return "required";
-  }
-  if (/选修|任选|限选|公选/.test(primary) || (!primary && /选修|任选|限选|公选/.test(combined))) {
-    return "elective";
+  for (const field of [grade?.natureName, grade?.studyMode, grade?.courseType, grade?.courseCategory]) {
+    const value = cleanGradeText(field);
+    if (/必修/.test(value)) return "required";
+    if (/选修|任选|限选|公选|专选/.test(value)) return "elective";
   }
   return "other";
 }
@@ -516,8 +581,10 @@ export function parseGradeResponse(text) {
       : Number(rawTotalField);
   const total =
     Number.isFinite(rawTotal) && rawTotal >= 0 ? rawTotal : rows.length;
+  if (total > rows.length) throw new Error("成绩未读取完整，请重试");
   return {
     grades: normalizeGrades(rows),
+    detailsAvailable: payload?.detailsAvailable !== false,
     total,
   };
 }

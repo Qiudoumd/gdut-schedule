@@ -1,18 +1,17 @@
 {
-  "versionCode": 56,
-  "versionName": "3.1.0",
-  "releaseTitle": "广工课表 v3.1.0",
-  "sizeBytes": 403637,
-  "sha256": "7DE9308EFA0DE4A69D49E61A4F4807BA3E0E376E182A92DA7DE84E2C951CAE8F",
-  "releaseUrl": "https://github.com/Qiudoumd/gdut-schedule/releases/tag/v3.1.0",
+  "versionCode": 57,
+  "versionName": "3.1.1",
+  "releaseTitle": "广工课表 v3.1.1",
+  "sizeBytes": 456885,
+  "sha256": "B50C800738A9D70C5DD6312148019F128B01B2F3BC71B182A42E72CF492AEFD5",
+  "releaseUrl": "https://github.com/Qiudoumd/gdut-schedule/releases/tag/v3.1.1",
   "downloadUrls": [
-    "https://ghfast.top/https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.1.0/gdut-schedule-v3.1.0-b56.apk",
-    "https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.1.0/gdut-schedule-v3.1.0-b56.apk"
+    "https://gh-proxy.com/https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.1.1/gdut-schedule-v3.1.1-b57.apk",
+    "https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.1.1/gdut-schedule-v3.1.1-b57.apk"
   ],
   "notes": [
-    "新增「我的」折叠主题卡片设计、全量加密/明文备份导出与重装自动识别恢复，支持第三方手表/手环通知转发与单节上课快捷免打扰",
-    "成绩页重构为「考试成绩 / 学分趋势 / 绩点测算」三栏模式：默认展示考试成绩与跨学期搜索，新增通识/专业学分分布、毕业培养方案进度审计、GPA 趋势分析及期末保底与目标绩点计算器",
-    "日程与社交协作升级：新增作业通知文字智能识别生成 DDL（含 7/3/1/当天 灵动岛静默预警与 2 小时提醒），新增超短 G3- 课表与考试分享码（默认 7 天有效、支持隐私隐藏与好友共同空闲/冲突对比）",
-    "新增官方空教室一键查询、教务课表变更对比提醒与课程独立备注；全面适配浅/深色、自定义壁纸与弹窗键盘体验"
+    "在「学业」查看毕业学分进度和历次四六级成绩。",
+    "新增历史课表和自动备份，共享课表可切换两种布局。",
+    "修复提醒重复、学分统计异常和页面切换闪烁。"
   ]
 }

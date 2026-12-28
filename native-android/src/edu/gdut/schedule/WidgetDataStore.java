@@ -95,6 +95,8 @@ final class WidgetDataStore {
         if (savedDateKey.isEmpty() || todayKey.equals(savedDateKey)) return data;
         try {
             String tomorrowDateKey = data.optString("tomorrowDateKey", "");
+            data.put("dateKey", todayKey);
+            data.put("tomorrowDateKey", tomorrowKey);
             if (todayKey.equals(tomorrowDateKey)) {
                 JSONArray tomorrow = data.optJSONArray("tomorrowCourses");
                 JSONArray rolledToday = tomorrow != null ? tomorrow : new JSONArray();

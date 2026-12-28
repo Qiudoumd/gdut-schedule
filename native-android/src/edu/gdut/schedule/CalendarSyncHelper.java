@@ -186,13 +186,15 @@ final class CalendarSyncHelper {
                 return out;
             }
 
+            List<Long> created = new ArrayList<>();
             try {
                 String normalizedPayload =
                     payloadJson == null || payloadJson.trim().isEmpty() ? "{}" : payloadJson;
                 JSONObject payload = new JSONObject(normalizedPayload);
                 long requestedCalId = payload.optLong("calendarId", -1L);
                 JSONArray rawEvents = payload.optJSONArray("events");
-                int eventLength = rawEvents == null ? 0 : rawEvents.length();
+                if (rawEvents == null || rawEvents.length() > MAX_SYNC_EVENTS) throw new IllegalArgumentException("日程数据为空或超出容量，已保留原日程");
+                int eventLength = rawEvents.length();
 
                 List<CalendarInfo> calendars = listWritableCalendars(context);
                 long preferredCalId = requestedCalId > 0
@@ -213,12 +215,7 @@ final class CalendarSyncHelper {
                 }
 
                 String payloadHash = sha256(target.id + "|" + normalizedPayload);
-                if (autoMode && payloadHash.equals(prefs.getString(KEY_LAST_PAYLOAD_HASH, ""))) {
-                    out = buildStatusLocked(context);
-                    out.put("action", action);
-                    out.put("skipped", true);
-                    return out;
-                }
+
 
                 if (eventLength == 0) {
                     deleteTrackedEvents(context, prefs);
@@ -288,15 +285,13 @@ final class CalendarSyncHelper {
                 for (int i = 0; i < limit; i++) {
                     JSONObject item = rawEvents.optJSONObject(i);
                     if (item == null) {
-                        expectedCount = Math.max(0, expectedCount - 1);
-                        continue;
+                        throw new IllegalArgumentException("日程信息不完整");
                     }
                     String title = item.optString("title", "").trim();
                     long startAt = item.optLong("startAt", 0L);
                     long endAt = item.optLong("endAt", 0L);
                     if (title.isEmpty() || startAt <= 0L || endAt <= startAt) {
-                        expectedCount = Math.max(0, expectedCount - 1);
-                        continue;
+                        throw new IllegalArgumentException("日程信息不完整");
                     }
 
                     String location = item.optString("location", "").trim();
@@ -343,7 +338,8 @@ final class CalendarSyncHelper {
                     if (reusedId != null && reusedId > 0L
                         && !nextKeyMap.containsKey(fingerprint)
                         && !claimedEventIds.contains(reusedId)
-                        && eventExistsInCalendar(resolver, reusedId, target.id)) {
+                        && eventExistsInCalendar(resolver, reusedId, target.id)
+                        && hasReminders(resolver, reusedId, reminders)) {
                         claimedEventIds.add(reusedId);
                         nextKeyMap.put(fingerprint, reusedId);
                         activeEventIds.add(reusedId);
@@ -379,9 +375,10 @@ final class CalendarSyncHelper {
                     );
 
                     Uri inserted = resolver.insert(CalendarContract.Events.CONTENT_URI, values);
-                    if (inserted == null) continue;
+                    if (inserted == null) throw new IllegalStateException("日历拒绝写入");
                     long eventId = ContentUris.parseId(inserted);
-                    if (eventId <= 0L) continue;
+                    if (eventId <= 0L) throw new IllegalStateException("无效日历编号");
+                    created.add(eventId);
 
                     insertedCount++;
                     nextKeyMap.put(fingerprint, eventId);
@@ -406,13 +403,16 @@ final class CalendarSyncHelper {
                                 CalendarContract.Reminders.METHOD,
                                 CalendarContract.Reminders.METHOD_ALERT
                             );
-                            resolver.insert(CalendarContract.Reminders.CONTENT_URI, reminder);
-                        } catch (Exception ignored) {
-                            // Keep the calendar event even if an OEM calendar rejects extra reminder rows.
+                            if (resolver.insert(CalendarContract.Reminders.CONTENT_URI, reminder) == null)
+                                throw new IllegalStateException("日历提醒写入失败");
+                        } catch (Exception failure) {
+                            throw new IllegalStateException("日历提醒写入失败", failure);
                         }
                     }
                 }
 
+                if (activeEventIds.size() != expectedCount) throw new IllegalStateException("日历写入不完整");
+                created.clear();
                 // Only AFTER all new events are safely inserted, delete obsolete events no longer in the schedule.
                 int deletedObsolete = deleteEventIds(resolver, previousAllIds);
 
@@ -437,6 +437,7 @@ final class CalendarSyncHelper {
                 out.put("action", action);
                 out.put("expectedCount", expectedCount);
                 out.put("writtenCount", activeEventIds.size());
+                out.put("syncToken", payload.optString("syncToken",""));
                 out.put("insertedCount", insertedCount);
                 out.put("deletedCount", deletedObsolete);
                 return out;
@@ -464,6 +465,10 @@ final class CalendarSyncHelper {
                     }
                 } catch (Exception ignored) {}
                 return out;
+            } finally {
+                if (!created.isEmpty()) {
+                    try { deleteEventIds(context.getContentResolver(), created); } catch (Exception ignored) {}
+                }
             }
         }
     }
@@ -968,6 +973,18 @@ final class CalendarSyncHelper {
             rows = resolver.delete(uri, null, null);
         } catch (Exception ignored) {}
         return rows;
+    }
+
+    private static boolean hasReminders(ContentResolver resolver,long id,List<Integer> required) {
+        if (required.isEmpty()) return true;
+        Set<Integer> actual=new LinkedHashSet<>();
+        try (android.database.Cursor c=resolver.query(CalendarContract.Reminders.CONTENT_URI,
+                new String[]{CalendarContract.Reminders.MINUTES},
+                CalendarContract.Reminders.EVENT_ID+"=?",new String[]{String.valueOf(id)},null)) {
+            if (c==null) throw new IllegalStateException("无法确认日历提醒");
+            while(c.moveToNext()) actual.add(c.getInt(0));
+        }
+        return actual.containsAll(required);
     }
 
     private static int deleteEventIds(ContentResolver resolver, Iterable<Long> ids) {

@@ -217,7 +217,7 @@ function mergeCourseRecords(courses) {
       course.weekday,
       course.name,
       course.teacher,
-      course.room,
+      course.room, course.startTime, course.endTime,
     ].join("\u001f");
     const existing = result.find(
       (candidate) =>
@@ -250,7 +250,10 @@ export function normalizeCourses(records) {
     const periods = parsePeriods(record.jcdm2, record.jcdm);
 
     return {
+      ...(record.startTime && record.endTime ? { startTime: record.startTime, endTime: record.endTime } : {}),
       id: String(record.dgksdm || `${record.zc}-${record.xq}-${periods.join(",")}-${record.kcmc}`),
+      ...(record.kcbh||record.kcdm?{courseCode:String(record.kcbh||record.kcdm).trim()}:{}),
+      ...(["01","02"].includes(record.jhlxdm)?{programTrack:record.jhlxdm==="02"?"minor":"major"}:{}),
       name: String(record.kcmc || "未命名课程").trim(),
       teacher: String(record.teaxms || "").trim(),
       weekday: Number(record.xq || 0),
@@ -270,6 +273,9 @@ export function normalizeCourses(records) {
 
 export function serializeCourses(courses) {
   return courses.map((course) => ({
+    ...(course.startTime && course.endTime ? { startTime: course.startTime, endTime: course.endTime } : {}),
+    ...(course.courseCode?{kcbh:course.courseCode}:{}),
+    ...(course.programTrack?{jhlxdm:course.programTrack==="minor"?"02":"01"}:{}),
     dgksdm: course.id,
     kcmc: course.name,
     teaxms: course.teacher,
@@ -689,10 +695,8 @@ export function buildCourseEvents(
 
     const startAt = date.getTime();
     const endAt = startAt + afterStartMinutes * 60 * 1000;
-    const expireAt =
-      leadMinutes === 0 && afterStartMinutes === 0
-        ? startAt + 60 * 1000
-        : endAt;
+    // With both offsets zero, allow a short heads-up at the bell, not a minute-long island.
+    const expireAt = leadMinutes === 0 && afterStartMinutes === 0 ? startAt + 3000 : endAt;
     if (expireAt <= nowMs) continue;
 
     const key = String(startAt);
@@ -1326,11 +1330,11 @@ function foldIcsLine(line) {
 
 export function escapeHtml(value) {
   return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
 }
 
 /**
@@ -1345,4 +1349,41 @@ export function swipeWeekDelta({ dx, dy, duration, minDistance = 48, maxDuration
   if (horizontal < minDistance) return 0;
   if (horizontal < Math.abs(dy) * 1.4) return 0;
   return dx < 0 ? 1 : -1;
+}
+
+// One grid unit is one teaching period. Breaks take no vertical space.
+export function sharedBounds(item) {
+  const clock = (value) => {
+    const m = /^(\d{1,2}):([0-5]\d)$/.exec(value || "");
+    return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+  };
+  const pair = String(item.examTime || "").split(/\s*[-–~至]\s*/);
+  const first = Number(item.startPeriod) - 1;
+  const last = Number(item.endPeriod);
+  const start = clock(item.startTime || pair[0]);
+  const end = clock(item.endTime || pair[1]);
+  const position = (minute, index) => {
+    const period = PERIOD_TIMES[index];
+    if (!period) return index;
+    const a = clock(period.start);
+    return index + Math.max(0, Math.min(1, (minute - a) / (clock(period.end) - a)));
+  };
+  if (start < end) {
+    const a = position(start, first);
+    const b = position(end, last - 1);
+    if (a < b) return [a, b];
+  }
+  return [first, last];
+}
+
+export function sharedSegments(items) {
+  const ranges = items.map(item => sharedBounds(item));
+  const cuts = [...new Set(ranges.flat())].sort((a, b) => a - b);
+  const result = [];
+  for (let i = 1; i < cuts.length; i++) {
+    const start = cuts[i - 1], end = cuts[i];
+    const group = items.filter((_, j) => ranges[j][0] < end && ranges[j][1] > start);
+    if (group.length) result.push({ start, end, group });
+  }
+  return result;
 }

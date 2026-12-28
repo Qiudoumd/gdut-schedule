@@ -27,17 +27,22 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Zero-backend in-app update checker & verified APK downloader.
  *
- * Check priority:
- * 1. jsDelivr CDN version.json (fast & directly reachable on domestic campus networks)
- * 2. Fastly jsDelivr mirror version.json
- * 3. GitHub Releases latest API fallback
+ * Strategy:
+ * - Queries multiple realtime proxies, CDN mirrors, and GitHub Releases API concurrently.
+ * - Picks the highest valid version so stale CDN edge caches never hide a new release.
+ * - Disables HTTP caches and uses short per-source timeouts so dead mirrors never stall checks.
  *
  * Security:
  * - HTTPS-only URLs for both metadata and APK downloads.
@@ -48,18 +53,53 @@ final class AppUpdateHelper {
     private static final String REPO_RELEASES_PAGE =
         "https://github.com/Qiudoumd/gdut-schedule/releases/latest";
     private static final String[] VERSION_JSON_SOURCES = {
+        "https://gh-proxy.com/https://raw.githubusercontent.com/Qiudoumd/gdut-schedule/main/version.json",
         "https://ghfast.top/https://raw.githubusercontent.com/Qiudoumd/gdut-schedule/main/version.json",
         "https://cdn.jsdelivr.net/gh/Qiudoumd/gdut-schedule@main/version.json",
         "https://fastly.jsdelivr.net/gh/Qiudoumd/gdut-schedule@main/version.json",
+        "https://gcore.jsdelivr.net/gh/Qiudoumd/gdut-schedule@main/version.json",
+    };
+    private static final String[] VERSION_JSON_IDS = {
+        "ghproxy",
+        "ghfast",
+        "jsdelivr",
+        "fastly",
+        "gcore",
     };
     private static final String[] VERSION_JSON_LABELS = {
-        "国内加速源 (实时)",
-        "国内 CDN (jsDelivr)",
-        "备用 CDN (Fastly)",
+        "gh-proxy 加速",
+        "ghfast 加速",
+        "jsDelivr CDN",
+        "Fastly CDN",
+        "Gcore CDN",
     };
+    private static final String[] VERSION_JSON_KINDS = {
+        "实时",
+        "实时",
+        "CDN",
+        "CDN",
+        "CDN",
+    };
+    private static final boolean[] VERSION_JSON_REALTIME = {
+        true,
+        true,
+        false,
+        false,
+        false,
+    };
+    private static final boolean[] VERSION_JSON_DOWNLOADABLE = {
+        true,
+        true,
+        false,
+        false,
+        false,
+    };
+    private static final String GITHUB_CHANNEL_ID = "github";
+    private static final String GITHUB_CHANNEL_LABEL = "GitHub Releases";
     private static final String GITHUB_LATEST_API =
         "https://api.github.com/repos/Qiudoumd/gdut-schedule/releases/latest";
     private static final String[] DOWNLOAD_MIRROR_PREFIXES = {
+        "https://gh-proxy.com/",
         "https://ghfast.top/",
     };
     private static final long MAX_APK_BYTES = 80L * 1024L * 1024L;
@@ -73,9 +113,140 @@ final class AppUpdateHelper {
         void onProgress(int percent, long downloadedBytes, long totalBytes, String statusText);
     }
 
+    interface ProbeListener {
+        void onProbe(JSONObject probeEvent);
+    }
+
     private AppUpdateHelper() {}
 
+    private static final class CheckCandidate {
+        final String channelId;
+        final JSONObject result;
+        final JSONObject probe;
+        final boolean realtime;
+        final boolean fromManifest;
+        final boolean downloadable;
+        final long elapsedMs;
+
+        CheckCandidate(
+            String channelId,
+            JSONObject result,
+            JSONObject probe,
+            boolean realtime,
+            boolean fromManifest,
+            boolean downloadable,
+            long elapsedMs
+        ) {
+            this.channelId = channelId;
+            this.result = result;
+            this.probe = probe;
+            this.realtime = realtime;
+            this.fromManifest = fromManifest;
+            this.downloadable = downloadable;
+            this.elapsedMs = elapsedMs;
+        }
+    }
+
+    private static String shortProbeError(Exception e) {
+        if (e == null) return "连接失败";
+        String name = e.getClass().getSimpleName();
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        if (name.contains("Timeout") || msg.toLowerCase(Locale.ROOT).contains("timed out")) {
+            return "连接超时";
+        }
+        if (msg.startsWith("HTTP ")) {
+            return msg;
+        }
+        if (msg.toLowerCase(Locale.ROOT).contains("reset") || msg.toLowerCase(Locale.ROOT).contains("closed")) {
+            return "连接重置";
+        }
+        if (name.contains("UnknownHost")) {
+            return "DNS 不可达";
+        }
+        return "无法连接";
+    }
+
+    private static JSONObject makeProbeJson(
+        String id,
+        String label,
+        String kind,
+        boolean downloadable,
+        boolean ok,
+        long versionCode,
+        String versionName,
+        long elapsedMs,
+        String error
+    ) {
+        JSONObject p = new JSONObject();
+        try {
+            p.put("channelId", id);
+            p.put("label", label);
+            p.put("kind", kind);
+            p.put("downloadable", downloadable);
+            p.put("ok", ok);
+            p.put("versionCode", versionCode);
+            p.put("versionName", versionName == null ? "" : versionName);
+            p.put("elapsedMs", Math.max(0L, elapsedMs));
+            p.put("error", error == null ? "" : error);
+        } catch (Exception ignored) {}
+        return p;
+    }
+
+    private static JSONObject buildDownloadRoutes(JSONArray downloadUrls) {
+        JSONObject routes = new JSONObject();
+        if (downloadUrls == null) return routes;
+        String directGithub = "";
+        for (int i = 0; i < downloadUrls.length(); i++) {
+            String u = downloadUrls.optString(i, "").trim();
+            if (u.startsWith("https://github.com/")) {
+                directGithub = u;
+                break;
+            }
+            if (u.startsWith("https://gh-proxy.com/https://github.com/")) {
+                directGithub = u.substring("https://gh-proxy.com/".length());
+                break;
+            }
+            if (u.startsWith("https://ghfast.top/https://github.com/")) {
+                directGithub = u.substring("https://ghfast.top/".length());
+                break;
+            }
+        }
+        if (!directGithub.isEmpty()) {
+            try {
+                routes.put("ghproxy", "https://gh-proxy.com/" + directGithub);
+                routes.put("ghfast", "https://ghfast.top/" + directGithub);
+                routes.put("github", directGithub);
+            } catch (Exception ignored) {}
+        }
+        return routes;
+    }
+
+    private static boolean isCandidateBetter(CheckCandidate next, CheckCandidate best) {
+        if (best == null) return true;
+        long nextCode = next.result.optLong("latestVersionCode", 0L);
+        long bestCode = best.result.optLong("latestVersionCode", 0L);
+        String nextName = next.result.optString("latestVersionName", "");
+        String bestName = best.result.optString("latestVersionName", "");
+
+        if (nextCode > 0L && bestCode > 0L && nextCode != bestCode) {
+            return nextCode > bestCode;
+        }
+        int semCmp = compareSemver(nextName, bestName);
+        if (semCmp != 0) {
+            return semCmp > 0;
+        }
+        // Same version: prefer version.json manifest (has structured notes + mirrors + sha256)
+        if (next.fromManifest != best.fromManifest) {
+            return next.fromManifest;
+        }
+        return next.realtime && !best.realtime;
+    }
+
     static JSONObject checkForUpdate(Context context) {
+        return checkForUpdate(context, null);
+    }
+
+    static JSONObject checkForUpdate(Context context, ProbeListener probeListener) {
         JSONObject out = new JSONObject();
         long currentCode = currentVersionCode(context);
         String currentName = currentVersionName(context);
@@ -85,38 +256,221 @@ final class AppUpdateHelper {
             out.put("releaseUrl", REPO_RELEASES_PAGE);
         } catch (Exception ignored) {}
 
-        Exception lastError = null;
+        final int totalSources = VERSION_JSON_SOURCES.length + 1;
+        ExecutorService pool = Executors.newFixedThreadPool(totalSources);
+        CompletionService<CheckCandidate> completion = new ExecutorCompletionService<>(pool);
+        List<Future<CheckCandidate>> futures = new ArrayList<>(totalSources);
+        final long cacheBust = System.currentTimeMillis() / 1000L;
+        final java.util.Map<String, JSONObject> probeMap = new java.util.concurrent.ConcurrentHashMap<>();
+
         for (int i = 0; i < VERSION_JSON_SOURCES.length; i++) {
-            String sourceUrl = VERSION_JSON_SOURCES[i];
-            try {
-                String body = fetchHttpsText(sourceUrl, 9_000, 10_000);
-                JSONObject json = new JSONObject(body);
-                return buildResultFromVersionJson(
-                    json,
-                    VERSION_JSON_LABELS[i],
-                    currentCode,
-                    currentName
-                );
-            } catch (Exception e) {
-                lastError = e;
-            }
+            final String channelId = VERSION_JSON_IDS[i];
+            final String baseUrl = VERSION_JSON_SOURCES[i];
+            final String label = VERSION_JSON_LABELS[i];
+            final String kind = VERSION_JSON_KINDS[i];
+            final boolean isRealtime = VERSION_JSON_REALTIME[i];
+            final boolean downloadable = VERSION_JSON_DOWNLOADABLE[i];
+            final String requestUrl = isRealtime ? (baseUrl + "?_t=" + cacheBust) : baseUrl;
+            futures.add(
+                completion.submit(
+                    (Callable<CheckCandidate>) () -> {
+                        long t0 = System.currentTimeMillis();
+                        try {
+                            String body = fetchHttpsText(requestUrl, 5_500, 6_500);
+                            long elapsed = System.currentTimeMillis() - t0;
+                            JSONObject json = new JSONObject(body);
+                            JSONObject parsed = buildResultFromVersionJson(json, label, currentCode, currentName);
+                            JSONObject probe = makeProbeJson(
+                                channelId,
+                                label,
+                                kind,
+                                downloadable,
+                                true,
+                                parsed.optLong("latestVersionCode", 0L),
+                                parsed.optString("latestVersionName", ""),
+                                elapsed,
+                                ""
+                            );
+                            probeMap.put(channelId, probe);
+                            if (probeListener != null) probeListener.onProbe(probe);
+                            return new CheckCandidate(channelId, parsed, probe, isRealtime, true, downloadable, elapsed);
+                        } catch (Exception e) {
+                            long elapsed = System.currentTimeMillis() - t0;
+                            JSONObject probe = makeProbeJson(
+                                channelId,
+                                label,
+                                kind,
+                                downloadable,
+                                false,
+                                0L,
+                                "",
+                                elapsed,
+                                shortProbeError(e)
+                            );
+                            probeMap.put(channelId, probe);
+                            if (probeListener != null) probeListener.onProbe(probe);
+                            return new CheckCandidate(channelId, null, probe, isRealtime, true, downloadable, elapsed);
+                        }
+                    }
+                )
+            );
         }
 
+        futures.add(
+            completion.submit(
+                (Callable<CheckCandidate>) () -> {
+                    long t0 = System.currentTimeMillis();
+                    try {
+                        String body = fetchHttpsText(GITHUB_LATEST_API, 6_000, 7_000);
+                        long elapsed = System.currentTimeMillis() - t0;
+                        JSONObject release = new JSONObject(body);
+                        JSONObject parsed = buildResultFromGithubRelease(release, currentCode, currentName);
+                        JSONObject probe = makeProbeJson(
+                            GITHUB_CHANNEL_ID,
+                            GITHUB_CHANNEL_LABEL,
+                            "官方",
+                            true,
+                            true,
+                            parsed.optLong("latestVersionCode", 0L),
+                            parsed.optString("latestVersionName", ""),
+                            elapsed,
+                            ""
+                        );
+                        probeMap.put(GITHUB_CHANNEL_ID, probe);
+                        if (probeListener != null) probeListener.onProbe(probe);
+                        return new CheckCandidate(GITHUB_CHANNEL_ID, parsed, probe, true, false, true, elapsed);
+                    } catch (Exception e) {
+                        long elapsed = System.currentTimeMillis() - t0;
+                        JSONObject probe = makeProbeJson(
+                            GITHUB_CHANNEL_ID,
+                            GITHUB_CHANNEL_LABEL,
+                            "官方",
+                            true,
+                            false,
+                            0L,
+                            "",
+                            elapsed,
+                            shortProbeError(e)
+                        );
+                        probeMap.put(GITHUB_CHANNEL_ID, probe);
+                        if (probeListener != null) probeListener.onProbe(probe);
+                        return new CheckCandidate(GITHUB_CHANNEL_ID, null, probe, true, false, true, elapsed);
+                    }
+                }
+            )
+        );
+
+        CheckCandidate best = null;
+        CheckCandidate fastestDownload = null;
+        boolean gotRealtimeOk = false;
+        long hardDeadline = System.currentTimeMillis() + 8_500L;
+        long realtimeGraceDeadline = 0L;
+
         try {
-            String body = fetchHttpsText(GITHUB_LATEST_API, 10_000, 12_000);
-            JSONObject release = new JSONObject(body);
-            return buildResultFromGithubRelease(release, currentCode, currentName);
-        } catch (Exception e) {
-            lastError = e;
+            for (int received = 0; received < totalSources; received++) {
+                long now = System.currentTimeMillis();
+                long deadline = hardDeadline;
+                if (best != null && !gotRealtimeOk && realtimeGraceDeadline > 0L) {
+                    deadline = Math.min(hardDeadline, realtimeGraceDeadline);
+                } else if (best != null && gotRealtimeOk) {
+                    deadline = Math.min(hardDeadline, now + 900L);
+                }
+                long waitMs = deadline - now;
+                if (waitMs <= 0L) break;
+
+                Future<CheckCandidate> done = completion.poll(waitMs, TimeUnit.MILLISECONDS);
+                if (done == null) break;
+                try {
+                    CheckCandidate candidate = done.get();
+                    if (candidate != null && candidate.result != null) {
+                        if (isCandidateBetter(candidate, best)) {
+                            best = candidate;
+                        }
+                        if (candidate.realtime) {
+                            gotRealtimeOk = true;
+                        }
+                        if (candidate.downloadable && (fastestDownload == null || candidate.elapsedMs < fastestDownload.elapsedMs)) {
+                            fastestDownload = candidate;
+                        }
+                        if (best != null && realtimeGraceDeadline == 0L) {
+                            realtimeGraceDeadline = System.currentTimeMillis() + 3_500L;
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } finally {
+            for (Future<CheckCandidate> f : futures) {
+                f.cancel(true);
+            }
+            pool.shutdownNow();
+        }
+
+        JSONArray orderedProbes = new JSONArray();
+        for (int i = 0; i < VERSION_JSON_IDS.length; i++) {
+            JSONObject p = probeMap.get(VERSION_JSON_IDS[i]);
+            if (p == null) {
+                p = makeProbeJson(
+                    VERSION_JSON_IDS[i],
+                    VERSION_JSON_LABELS[i],
+                    VERSION_JSON_KINDS[i],
+                    VERSION_JSON_DOWNLOADABLE[i],
+                    false,
+                    0L,
+                    "",
+                    0L,
+                    "连接超时"
+                );
+            }
+            orderedProbes.put(p);
+        }
+        JSONObject ghProbe = probeMap.get(GITHUB_CHANNEL_ID);
+        if (ghProbe == null) {
+            ghProbe = makeProbeJson(GITHUB_CHANNEL_ID, GITHUB_CHANNEL_LABEL, "官方", true, false, 0L, "", 0L, "连接超时");
+        }
+        orderedProbes.put(ghProbe);
+
+        if (best != null) {
+            try {
+                best.result.put("winnerChannelId", best.channelId);
+                best.result.put("probes", orderedProbes);
+                JSONObject routes = buildDownloadRoutes(best.result.optJSONArray("downloadUrls"));
+                best.result.put("downloadRoutes", routes);
+                String recChannel = fastestDownload != null
+                    ? fastestDownload.channelId
+                    : "";
+                best.result.put("recommendedDownloadChannel", recChannel);
+                // Reorder downloadUrls so recommended channel comes first
+                String primaryUrl = routes.optString(recChannel, "");
+                if (!primaryUrl.isEmpty()) {
+                    JSONArray reordered = new JSONArray();
+                    List<String> seen = new ArrayList<>();
+                    reordered.put(primaryUrl);
+                    seen.add(primaryUrl);
+                    JSONArray orig = best.result.optJSONArray("downloadUrls");
+                    if (orig != null) {
+                        for (int i = 0; i < orig.length(); i++) {
+                            String u = orig.optString(i, "").trim();
+                            if (!u.isEmpty() && !seen.contains(u)) {
+                                seen.add(u);
+                                reordered.put(u);
+                            }
+                        }
+                    }
+                    best.result.put("downloadUrls", reordered);
+                }
+            } catch (Exception ignored) {}
+            return best.result;
         }
 
         try {
             out.put("ok", false);
             out.put("hasUpdate", false);
+            out.put("probes", orderedProbes);
             out.put(
                 "error",
                 "检查更新超时或网络不可用，可稍后重试或用浏览器打开 GitHub Release 页面。"
-                    + (lastError != null && lastError.getMessage() != null ? "" : "")
             );
         } catch (Exception ignored) {}
         return out;
@@ -140,11 +494,32 @@ final class AppUpdateHelper {
         long sizeBytes = Math.max(0L, json.optLong("sizeBytes", 0L));
 
         JSONArray downloadUrls = new JSONArray();
+        List<String> seenUrls = new ArrayList<>();
         JSONArray rawUrls = json.optJSONArray("downloadUrls");
+        String rawGithubDirect = "";
         if (rawUrls != null) {
             for (int i = 0; i < rawUrls.length(); i++) {
                 String u = rawUrls.optString(i, "").trim();
-                if (u.startsWith("https://")) downloadUrls.put(u);
+                if (u.startsWith("https://github.com/")) {
+                    rawGithubDirect = u;
+                    break;
+                }
+            }
+            if (!rawGithubDirect.isEmpty()) {
+                for (String prefix : DOWNLOAD_MIRROR_PREFIXES) {
+                    String mirrored = prefix + rawGithubDirect;
+                    if (!seenUrls.contains(mirrored)) {
+                        seenUrls.add(mirrored);
+                        downloadUrls.put(mirrored);
+                    }
+                }
+            }
+            for (int i = 0; i < rawUrls.length(); i++) {
+                String u = rawUrls.optString(i, "").trim();
+                if (u.startsWith("https://") && !seenUrls.contains(u)) {
+                    seenUrls.add(u);
+                    downloadUrls.put(u);
+                }
             }
         }
 
@@ -555,8 +930,11 @@ final class AppUpdateHelper {
             try {
                 conn.setConnectTimeout(connectMs);
                 conn.setReadTimeout(readMs);
+                conn.setUseCaches(false);
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0");
+                conn.setRequestProperty("Pragma", "no-cache");
                 conn.setRequestProperty("User-Agent", "GDUT-Schedule-Android");
                 int code = conn.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -597,7 +975,7 @@ final class AppUpdateHelper {
         long remoteCode,
         String remoteName
     ) {
-        if (remoteCode > 0L && currentCode > 0L) {
+        if (remoteCode > 0L && currentCode > 0L && remoteCode != currentCode) {
             return remoteCode > currentCode;
         }
         return compareSemver(remoteName, currentName) > 0;

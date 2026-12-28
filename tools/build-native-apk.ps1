@@ -232,7 +232,7 @@ if ($releaseKeystore -and (Test-Path $releaseKeystore)) {
     $signKeystore = $releaseKeystore
     $signStorePass = if ($env:GDUT_RELEASE_STOREPASS) { $env:GDUT_RELEASE_STOREPASS } else { throw "GDUT_RELEASE_STOREPASS is required for release signing" }
     $signKeyPass = if ($env:GDUT_RELEASE_KEYPASS) { $env:GDUT_RELEASE_KEYPASS } else { $signStorePass }
-    $signArgs = @("--ks", $signKeystore, "--ks-pass", "pass:$signStorePass", "--key-pass", "pass:$signKeyPass")
+    $signArgs = @("--ks", $signKeystore, "--ks-pass", "env:GDUT_RELEASE_STOREPASS", "--key-pass", $(if ($env:GDUT_RELEASE_KEYPASS) { "env:GDUT_RELEASE_KEYPASS" } else { "env:GDUT_RELEASE_STOREPASS" }))
     if ($env:GDUT_RELEASE_ALIAS) {
         $signArgs += @("--ks-key-alias", $env:GDUT_RELEASE_ALIAS)
     }

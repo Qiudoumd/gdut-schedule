@@ -10,7 +10,7 @@ export function detectDefaultSemester(now = new Date()) {
 }
 
 export const BASE_URL = "https://jxfw.gdut.edu.cn";
-export const SEMESTER = detectDefaultSemester();
+export let SEMESTER = detectDefaultSemester();
 export const STORAGE_KEY = "gdut-schedule-v1";
 export const EXAM_STORAGE_KEY = "gdut-exams-v1";
 export const GRADE_STORAGE_KEY = "gdut-grades-v1";
@@ -36,7 +36,14 @@ export function fallbackSemesterStartMonday(semester = SEMESTER) {
   return base;
 }
 
-export const SEMESTER_START_MONDAY = fallbackSemesterStartMonday(SEMESTER);
+export let SEMESTER_START_MONDAY = fallbackSemesterStartMonday(SEMESTER);
+
+export function refreshSemester(now = new Date()) {
+  const current = detectDefaultSemester(now);
+  if (current === SEMESTER) return;
+  SEMESTER = current;
+  SEMESTER_START_MONDAY = fallbackSemesterStartMonday(current);
+}
 export const PICKER_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 export const DEFAULT_REMINDER_SETTINGS = Object.freeze({
   leadMinutes: 30,
@@ -152,6 +159,7 @@ export const state = {
   weekendMode: "auto",
   partnerSchedule: null,
   partnerMode: "me",
+  partnerLayout: "stack",
   partnerBarOpen: false,
   examPartnerFilter: "all",
   courseNotes: {},
@@ -252,9 +260,9 @@ export const elements = {
   taskParseConfirm: $("#task-parse-confirm"),
   partnerToggleBtn: $("#partner-toggle-btn"),
   partnerBar: $("#partner-bar"),
+  partnerLayout: $("#partner-layout"),
   partnerModeSeg: $("#partner-mode-seg"),
   partnerManageBtn: $("#partner-manage-btn"),
-  partnerFreeBanner: $("#partner-free-banner"),
   partnerShareDialog: $("#partner-share-dialog"),
   closePartnerShare: $("#close-partner-share"),
   partnerShareCourses: $("#partner-share-courses"),
@@ -283,6 +291,11 @@ export const elements = {
   taskNoteInput: $("#task-note-input"),
   taskFormError: $("#task-form-error"),
   gradeHeroKicker: $("#grade-hero-kicker"),
+  gradeTools: $("#grade-tools"),
+  gradeMore: $("#grade-more"),
+  gradeMenu: $("#grade-menu"),
+  gradeReset: $("#grade-reset"),
+  gradeTrackFilter: $("#grade-track-filter"),
   gradeNatureFilter: $("#grade-nature-filter"),
   gradeCumulativeGpa: $("#grade-cumulative-gpa"),
   gradeCumulativeDetail: $("#grade-cumulative-detail"),
@@ -442,6 +455,13 @@ export const elements = {
   appUpdateDialogKicker: $("#app-update-dialog-kicker"),
   appUpdateDialogTitle: $("#app-update-dialog-title"),
   appUpdateDialogMeta: $("#app-update-dialog-meta"),
+  appUpdateVerCurrent: $("#app-update-ver-current"),
+  appUpdateVerRemote: $("#app-update-ver-remote"),
+  appUpdateStatusPill: $("#app-update-status-pill"),
+  appUpdateProbeToggle: $("#app-update-probe-toggle"),
+  appUpdateProbeSummary: $("#app-update-probe-summary"),
+  appUpdateProbeChevron: $("#app-update-probe-chevron"),
+  appUpdateProbeList: $("#app-update-probe-list"),
   appUpdateNotesBox: $("#app-update-notes-box"),
   appUpdateNotesList: $("#app-update-notes-list"),
   appUpdateProgress: $("#app-update-progress"),
@@ -909,6 +929,7 @@ export function closeDialog(dialog) {
     cancelDialogAnimation(dialog);
     dialog.classList.remove("is-closing", "is-stacked");
     dialog.classList.add("hidden");
+    if(dialog.id==="academic-dialog")appActions.resetAcademicDialog?.();
     dialog.setAttribute("aria-hidden", "true");
     if (!document.querySelector(".dialog-backdrop:not(.hidden):not(.is-closing)")) {
       document.documentElement.classList.remove("dialog-open");
@@ -1049,6 +1070,7 @@ export function mondayForDate(value) {
 
 
 export function safeStorageSet(key, value) {
+  try {appActions.beforeDataChange?.(key,value)} catch {}
   try {
     localStorage.setItem(key, value);
     return true;

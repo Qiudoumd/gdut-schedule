@@ -1,9 +1,9 @@
+import { sharedSegments, normalizeCourses, serializeCourses } from "../app/src/schedule.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   PARTNER_COLORS,
-  computeMutualFreeBlocks,
   decodeTimetableShareCode,
   encodeTimetableShareCode,
   parseHomeworkNotice,
@@ -163,20 +163,6 @@ test("encodeTimetableShareCode & decodeTimetableShareCode support G3 compact cip
   assert.throws(() => decodeTimetableShareCode("invalid"), /密钥/);
 });
 
-test("computeMutualFreeBlocks returns blocks free for both users", () => {
-  const myWeek = [
-    { weekday: 3, startPeriod: 3, endPeriod: 4 },
-  ];
-  const partnerWeek = [
-    { weekday: 3, startPeriod: 8, endPeriod: 9 },
-  ];
-  const free = computeMutualFreeBlocks(myWeek, partnerWeek, 3);
-  assert.deepEqual(
-    free.map((item) => item.label),
-    ["1-2节", "6-7节", "10-11节"],
-  );
-});
-
 test("bundled WebView script includes social-ddl.js functions", async () => {
   const bundleJs = await readFile(
     new URL("../native-android/assets/public/src/bundle.js", import.meta.url),
@@ -185,7 +171,7 @@ test("bundled WebView script includes social-ddl.js functions", async () => {
   assert.match(bundleJs, /function parseHomeworkNotice\(/);
   assert.match(bundleJs, /function encodeTimetableShareCode\(/);
   assert.match(bundleJs, /function decodeTimetableShareCode\(/);
-  assert.match(bundleJs, /function computeMutualFreeBlocks\(/);
+  assert.doesNotMatch(bundleJs, /function computeMutualFreeBlocks\(/);
 });
 
 test("partnerBlockMarkup supports stack cycling, dismissTopDialog resets forms, and openPartnerShareModal loads exams", async () => {
@@ -197,4 +183,27 @@ test("partnerBlockMarkup supports stack cycling, dismissTopDialog resets forms, 
   assert.match(dismissFn, /resetTaskParseDialog/);
   assert.match(dismissFn, /resetGradeCalcOnClose/);
   assert.match(openShareFn, /loadExamState\(\)/);
+});
+
+test("shared segments preserve partial periods, long tails and adjoining boundaries", () => {
+  const long = { startPeriod: 1, endPeriod: 4 };
+  const short = { startPeriod: 2, endPeriod: 2, startTime: "09:20", endTime: "09:42" };
+  const tail = { startPeriod: 2, endPeriod: 2, startTime: "09:42", endTime: "10:05" };
+  const segments = sharedSegments([long, short, tail]);
+  assert.deepEqual(segments.map(s => s.group), [[long], [long, short], [long, tail], [long]]);
+  assert.equal(segments[1].end, 1 + 22 / 45);
+  assert.equal(segments.at(-1).end, 4);
+  assert.equal(sharedSegments([{ startPeriod: 1, endPeriod: 1, examTime: "08:30-08:50" }])[0].end, 20/45);
+});
+
+test("shared partial course times survive school cache and private or public sharing", () => {
+  const timed = { name: "测试", weekday: 2, week: 1, periods: [1], startPeriod: 1, endPeriod: 1,
+    startTime: "08:45", endTime: "09:15" };
+  const rows = normalizeCourses(serializeCourses([timed]));
+  for (const privacy of [true, false]) {
+    const result = decodeTimetableShareCode(encodeTimetableShareCode(rows, { privacy, includeCourses: true }));
+    assert.equal(result.courses[0].startTime, timed.startTime);
+    assert.equal(result.courses[0].endTime, timed.endTime);
+    if (privacy) assert.equal(result.courses[0].name, "TA 有课");
+  }
 });

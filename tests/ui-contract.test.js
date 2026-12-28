@@ -15,6 +15,23 @@ const APP_SPLIT_FILES = [
 ];
 
 const readRaw = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
+
+test("焦点提醒按有效时间窗撤回、重复同步去重、三条通知通道使用同一到期时间", async () => {
+  const java = name => readRaw("native-android/src/edu/gdut/schedule/" + name + ".java");
+  const scheduler = await java("FocusScheduler");
+  assert.match(scheduler, /notifyAt <= now && now < event\.optLong\("expireAt"/);
+  assert.match(scheduler, /!alreadyShown && showAt < expireAt/);
+  assert.match(scheduler, /!seen\.add\(/);
+  assert.match(scheduler, /setCountdown\(alarms, nextAt/);
+  const receiver = await java("CourseReminderReceiver");
+  assert.match(receiver, /setTimeoutAfter\(Math\.max\(1L, expiry - System\.currentTimeMillis\(\)\)\)/);
+  assert.match(receiver, /displayedEvents\(context\)\.get\(notificationId\)/);
+  for(const name of ["NativeLiveUpdateNotification","OriginOsNotification","CourseFocusNotification"]){
+    assert.match(await java(name), /attachSchedule\(builder, event\)/);
+  }
+  assert.match(await java("WearableRelayHelper"), /primary > 0 \? relayId\(primary\)/);
+  assert.match(await java("FocusNotificationDispatcher"), /cancel\(WearableRelayHelper\.relayId\(notificationId\)\)/);
+});
 const read = async (path) => {
   if (path === "app/src/app.js") {
     const parts = await Promise.all(APP_SPLIT_FILES.map(readRaw));
@@ -116,9 +133,9 @@ test("exam schedule uses the native POST bridge and a truthful empty state", asy
 
   assert.match(bundler, /readFile\(join\(appDir, "src", "exams\.js"\), "utf8"\)/);
   assert.match(bundler, /examsBundle/);
-  assert.match(manifest, /android:versionCode="56"/);
-  assert.match(manifest, /android:versionName="3\.1\.0"/);
-  assert.match(pkg, /"version": "3\.1\.0"/);
+  assert.match(manifest, /android:versionCode="57"/);
+  assert.match(manifest, /android:versionName="3\.1\.1"/);
+  assert.match(pkg, /"version": "3\.1\.1"/);
 });
 
 test("exam cards stay compact until details open and sync onto the timetable", async () => {
@@ -195,7 +212,7 @@ test("overlapping timetable entries render as switchable stacked cards", async (
   assert.match(app, /function courseBlockMarkup/);
   assert.match(app, /function setTimetableStackFront/);
   assert.match(app, /function switchTimetableStack/);
-  assert.match(app, /class="block-stack"/);
+  assert.match(app, /class="block-stack\b/);
   assert.match(app, /data-stack-direction="cycle"/);
   assert.match(app, /aria-label="切换重叠卡片">↻</);
   assert.doesNotMatch(app, /data-stack-direction="up"/);
@@ -389,8 +406,8 @@ test("focus notification keeps the confirmed island payload and one left icon", 
   // v1.7 carried POST_PROMOTED_NOTIFICATIONS; without it Android 16 rejects
   // the promoted-ongoing flag and HyperOS never routes the notification to the
   // island. Dropping this permission is exactly what removed the island.
-  assert.match(manifest, /android:versionCode="56"/);
-  assert.match(manifest, /android:versionName="3\.1\.0"/);
+  assert.match(manifest, /android:versionCode="57"/);
+  assert.match(manifest, /android:versionName="3\.1\.1"/);
   assert.match(manifest, /android\.permission\.POST_PROMOTED_NOTIFICATIONS/);
 
   // The exact MIUI focus template that rendered on the device.
@@ -806,7 +823,7 @@ test("v2.17 uses a dedicated background adjuster for gestures and draft persiste
   assert.match(app, /--preview-background-y/);
   assert.match(
     app,
-    /const schedulePromise = fetchFromWebView\(\);\s*const examPromise = syncExams\(\{ silent: true \}\);/,
+    /const schedulePromise = fetchFromWebView\(\);\s*const examPromise = syncExams\(\{ silent: true,\s*scheduleReady: state\.semester && state\.semester !== SEMESTER \? schedulePromise : null,\s*\}\);/,
   );
   assert.match(app, /--preview-background-scale/);
   assert.match(app, /backgroundPreviewTimetable\.innerHTML/);
@@ -851,7 +868,7 @@ test("v2.17 uses a dedicated background adjuster for gestures and draft persiste
   );
   assert.match(
     googleStyles,
-    /\.day-column\.is-today[\s\S]*?\.course-block:not\(\.is-past\)\s*\{[\s\S]*?background:\s*var\(--schedule-today-course\)/,
+    /\.day-column\.is-today[\s\S]*?\.course-block:not\(\.is-past\):not\(\.partner-course\)\s*\{[\s\S]*?background:\s*var\(--schedule-today-course\)/,
   );
   assert.match(
     googleStyles,
@@ -958,9 +975,9 @@ test("v2.17 uses a dedicated background adjuster for gestures and draft persiste
     scheduler,
     /long notifyAt = event\.optLong\("notifyAt", startAt - LEAD_MS\);[\s\S]*?long expireAt = event\.optLong\("expireAt", endAt\);[\s\S]*?setExact\(\s*alarms,\s*expireAt,\s*cancelIntent\(context, event, eventBase \+ 2\)\s*\)/,
   );
-  assert.match(manifest, /android:versionCode="56"/);
-  assert.match(manifest, /android:versionName="3\.1\.0"/);
-  assert.match(pkg, /"version": "3\.1\.0"/);
+  assert.match(manifest, /android:versionCode="57"/);
+  assert.match(manifest, /android:versionName="3\.1\.1"/);
+  assert.match(pkg, /"version": "3\.1\.1"/);
 });
 
 test("startup defers hidden views and expensive scheduler work", async () => {
@@ -1312,7 +1329,7 @@ test("permission guide exposes 4 required background checks, OEM intents, Scheme
   assert.match(main, /protected void onNewIntent\(Intent intent\)/);
   assert.match(widgetStore, /!tasksTruncated \|\| remaining\.length\(\) == 0/);
   assert.match(examsView, /state\.officialExams\.length > 0/);
-  assert.match(lockfile, /"version": "3\.1\.0"/);
+  assert.match(lockfile, /"version": "3\.1\.1"/);
 
   // Guard against requestId format drift between JS refreshFocusStatus and MainActivity regex.
   const requestIdRegexMatch = main.match(
