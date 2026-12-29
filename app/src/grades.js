@@ -38,11 +38,12 @@ function normalizeGradeSplits(record) {
       const label = cleanGradeText(item.label);
       const score = cleanGradeText(item.score);
       if (!key || !label || !score) continue;
-      const ratioNum = gradeNumber(item.ratio);
+      const ratioNum = gradeNumber(String(item.ratio??"").replace(/[%％]/g,""));
       cleaned.push({
         key,
         label,
         score,
+        ...(item.percentUnit || /[%％]/.test(item.ratio) ? {percentUnit:true}:{}),
         ratio: Number.isFinite(ratioNum) && ratioNum > 0 ? ratioNum : null,
       });
     }
@@ -56,11 +57,14 @@ function normalizeGradeSplits(record) {
   for (const spec of SPLIT_SPECS) {
     const rawScore = record?.[spec.scoreField] ?? lowerCaseRecord[spec.scoreField];
     const score = cleanGradeText(rawScore);
-    if (!score || score === "-" || score === "—") continue;
+    if (isHiddenGradeScore(score)) continue;
     const rawRatio = record?.[spec.ratioField] ?? lowerCaseRecord[spec.ratioField];
-    const ratioNum = gradeNumber(String(rawRatio ?? "").replace(/%/g, ""));
+    const ratioNum = gradeNumber(String(rawRatio ?? "").replace(/[%％]/g, ""));
+    // The school sometimes pads unused components with an explicit 0/0.
+    if (ratioNum===0 && gradeNumber(score)===0) continue;
     splits.push({
       key: spec.key,
+      ...(/[%％]/.test(rawRatio) ? {percentUnit:true}:{}),
       label: spec.label,
       score,
       ratio: Number.isFinite(ratioNum) && ratioNum > 0 ? ratioNum : null,
@@ -71,11 +75,11 @@ function normalizeGradeSplits(record) {
 
 export function isHiddenGradeScore(value) {
   const text = cleanGradeText(value);
-  if (!text) return true;
+  if (!text || /^(null|undefined)$/i.test(text)) return true;
   if (text === "-" || text === "--" || text === "—" || /^\*+$/.test(text)) {
     return true;
   }
-  return /评教|评价|隐藏|未公开|待公布|待审核|未注册/.test(text);
+  return /评教|评价|隐藏|待定|未录入|未出成绩|未公开|未公布|未发布|撤销|作废|待公布|待审核|未注册/.test(text);
 }
 
 export function estimateScoreFromSplits(splits) {
@@ -93,7 +97,7 @@ export function estimateScoreFromSplits(splits) {
     weightedSum += num * item.ratio;
   }
   const isPercentScale = Math.abs(ratioSum - 100) < 0.000001;
-  const isDecimalScale = Math.abs(ratioSum - 1) < 0.000001;
+  const isDecimalScale = !weightedItems.some(item=>item.percentUnit) && Math.abs(ratioSum - 1) < 0.000001;
   if (!isPercentScale && !isDecimalScale) return null;
   // A score inside its points budget may already be weighted. The two
   // interpretations are indistinguishable without an official total.
@@ -201,7 +205,18 @@ function normalizeGrade(record) {
   const termCode = normalizedTermCode(gradeField(record, GRADE_FIELDS.termCode));
   const savedTermName = gradeField(record, GRADE_FIELDS.termName);
   const termName = savedTermName || termNameFromCode(termCode) || "学期未标注";
-  const splits = normalizeGradeSplits(record);
+  const rawSplits = normalizeGradeSplits(record);
+  const splits = rawSplits.filter(item=>!gradeOutOfRange(item.score));
+  const missingComponent = SPLIT_SPECS.some(({scoreField,ratioField})=>
+    gradeNumber(String(record[ratioField]??"").replace(/[%％]/g,""))>0 &&
+    isHiddenGradeScore(record[scoreField]));
+  const malformedSplit = splits.length !== rawSplits.length ||
+    [record.bl1,record.bl2,record.bl3,record.bl4,...(Array.isArray(record.splits)?record.splits.map(x=>x?.ratio):[])]
+      .some(value=>gradeOutOfRange(String(value??"").replace(/[%％]/g,""))) ||
+    splits.some(item=>item.ratio>100) ||
+    splits.reduce((sum,item)=>sum+(item.ratio||0),0)>100.000001;
+  const invalidSplit = missingComponent || malformedSplit;
+  if(invalidSplit) for(const item of splits)item.ratio=null;
   const official = cleanGradeText(record.zcj);
   const hasOfficial = !isHiddenGradeScore(official);
   const incomingSource = hasOfficial
@@ -210,9 +225,11 @@ function normalizeGrade(record) {
   // Revalidate estimates written by older versions when loading the cache.
   const rawScore = incomingSource === "estimated" ? "" : gradeField(record, GRADE_FIELDS.score);
   const rawScoreHidden = isHiddenGradeScore(rawScore);
-  let score = rawScore;
+  const badScore = gradeOutOfRange(rawScore);
+  const blocked = gradeBlocked(record) || ["pending","revoked"].includes(record.gradeStatus);
+  let score = badScore || blocked ? "" : rawScore;
   let scoreSource = incomingSource === "estimated" ? "" : incomingSource;
-  if (rawScoreHidden && !record.splitsFromCache) {
+  if ((!record.gradeIssue || record.gradeIssue==="missing-detail") && !blocked && !invalidSplit && rawScoreHidden && !record.splitsFromCache && !record.restricted && !/未公布|待公布|待审核|作废|撤销/.test(rawScore)) {
     const estimatedScore = estimateScoreFromSplits(splits);
     if (estimatedScore != null) {
       score = estimatedScore;
@@ -222,13 +239,17 @@ function normalizeGrade(record) {
 
   let gpaText = rawScoreHidden ? "" : gradeField(record, GRADE_FIELDS.gpa);
   let gpa = gradeNumber(gpaText);
+  const badGpa = gpaText && (gpa===null || gpa<0 || gpa>5);
+  if (badScore || badGpa || blocked) { gpa=null; gpaText=""; }
   let gpaEstimated = !rawScoreHidden && !hasOfficial && Boolean(record.gpaEstimated);
   if (
-    gpa == null &&
+    !badScore && !badGpa && !blocked && gpa == null &&
     (scoreSource === "apply" || scoreSource === "estimated") &&
     !isHiddenGradeScore(score)
   ) {
-    const derivedGpa = estimateGpaFromScore(score);
+    const retake = /补考|重修/.test(["assessmentType","studyMode","scoreNote"].map(k=>gradeField(record,GRADE_FIELDS[k])).join(" "));
+    const rawGpa = estimateGpaFromScore(score);
+    const derivedGpa = retake && rawGpa > 0 ? 1 : rawGpa;
     if (Number.isFinite(derivedGpa)) {
       gpa = derivedGpa;
       gpaText = Number.isInteger(Math.round(derivedGpa * 100) / 10)
@@ -253,6 +274,21 @@ function normalizeGrade(record) {
     courseCode: gradeField(record, GRADE_FIELDS.courseCode),
     score,
     scoreSource,
+    ...(record.restricted || blocked ? {restricted:true} : {}),
+    ...(missingComponent && !malformedSplit && !badScore && !badGpa && !record.gradeIssue ? {incompleteParts:true} : {}),
+    ...(badScore || badGpa || invalidSplit ? {gradeIssue:"invalid"} :
+      record.gradeIssue ? {gradeIssue:record.gradeIssue} : {}),
+    ...(record.unverifiedAttempt ? {unverifiedAttempt:true} : {}),
+    ...(record.detailOnly ? {detailOnly:true} : {}),
+    ...(record.matchedCachedScore && record.scoreFromCache ? {matchedCachedScore:true} : {}),
+    ...(record.scoreFromCache ? {scoreFromCache:true} : {}),
+    gradeStatus: record.gradeStatus==="revoked" || /撤销|取消成绩|作废/.test(scoreNote+note+rawScore+cleanGradeText(record.cjshztmc)) ? "revoked"
+      : blocked || record.gradeStatus==="pending" ? "pending"
+      : record.scoreFromCache ? "cached"
+      : !isHiddenGradeScore(score) ? scoreSource === "estimated" ? "estimated" : "available"
+      : record.gradeStatus==="evaluation" || /评教|教学评价/.test(rawScore+scoreNote) ? "evaluation"
+      : /未公布|待公布|未发布|待审核/.test(rawScore+scoreNote) ? "pending"
+      : rawScore && !/^[-—]+$/.test(rawScore) ? "restricted" : "missing",
     gpaText,
     gpa,
     gpaEstimated,
@@ -335,7 +371,7 @@ export function recoverGradeDetails(current, previous) {
     saved.set(key, saved.has(key) ? null : grade);
   }
   return current.map(grade => {
-    if (grade.splits.length || !grade.scoreCode || grade.scoreSource === "estimated") return grade;
+    if ((grade.gradeIssue && grade.gradeIssue!=="missing-detail") || grade.restricted || (!grade.scoreFromCache && !isGradeEffective(grade)) || grade.splits.length || !grade.scoreCode || grade.scoreSource === "estimated") return grade;
     const old = saved.get(gradeDedupeKey(grade));
     if (!old || old.score !== grade.score) return grade;
     if (grade.publishedAt && old.publishedAt && grade.publishedAt !== old.publishedAt) return grade;
@@ -386,7 +422,7 @@ function selectActiveGradesForGpa(grades) {
   const byTermCourse = new Map();
   list.forEach((grade, index) => {
     if (!isGradeEffective(grade)) return;
-    const key = `${gradeProgramTrack(grade)}::${grade.termCode || grade.termName}::${grade.course}`;
+    const key = `${gradeProgramTrack(grade)}::${grade.termCode || grade.termName}::${grade.courseCode || grade.course}`;
     if (!byTermCourse.has(key)) byTermCourse.set(key, []);
     byTermCourse.get(key).push({ grade, index });
   });
@@ -405,7 +441,7 @@ function selectActiveGradesForGpa(grades) {
   list.forEach((grade, index) => {
     if (supersededIndexes.has(index) || !isGradeEffective(grade)) return;
     const creditKey = Number.isFinite(grade.credit) ? String(grade.credit) : "";
-    const key = `${gradeProgramTrack(grade)}::${grade.course}::${creditKey}`;
+    const key = `${gradeProgramTrack(grade)}::${grade.courseCode || grade.course}::${creditKey}`;
     if (!byCourseCredit.has(key)) byCourseCredit.set(key, []);
     byCourseCredit.get(key).push({ grade, index });
   });
@@ -420,9 +456,9 @@ function selectActiveGradesForGpa(grades) {
   return { list, supersededIndexes };
 }
 
-function isGradeEffective(grade) {
+export function isGradeEffective(grade) {
   const flag = cleanGradeText(grade?.effective).toLowerCase();
-  return flag !== "0" && flag !== "false" && flag !== "否";
+  return !grade?.restricted && !grade?.unverifiedAttempt && grade?.scoreSource !== "estimated" && !grade?.scoreFromCache && grade?.gradeStatus !== "revoked" && flag !== "0" && flag !== "false" && flag !== "否";
 }
 
 export function gradesTowardGpa(grade) {
@@ -431,7 +467,7 @@ export function gradesTowardGpa(grade) {
     Number.isFinite(grade?.gpa) &&
     Number.isFinite(grade?.credit) &&
     grade.credit > 0 &&
-    grade.gpa >= 0
+    grade.gpa >= 0 && grade.gpa <= 5
   );
 }
 
@@ -552,6 +588,198 @@ export function summarizeGradeData(grades) {
   };
 }
 
+function gradeIdentityText(value) {
+  return cleanGradeText(value).normalize("NFKC").replace(/\s+/g, "");
+}
+
+function indexAttempts(rows, keyOf) {
+  const index = new Map();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (key) index.set(key, index.has(key) ? null : row);
+  }
+  return index;
+}
+
+function gradeOutOfRange(value) {
+  const n=gradeNumber(value);
+  return n!==null && (n<0 || n>100);
+}
+
+function gradeBlocked(r) {
+  return /待审核|审核中|未审核|审核不通过|撤销|作废|未公布|未公开|待公布/.test(
+    [r.zcj,r.score,r.cjbzmc,r.scoreNote,r.cjshztmc,r.bz,r.note].map(cleanGradeText).join("|"));
+}
+
+function examNature(value) {
+  const text=gradeIdentityText(value);
+  return /^(正常考试|正常|正考|正常考核)$/.test(text)?"正常":text;
+}
+
+function gradeConflict(a,b) {
+  const different=(x,y)=>Boolean(x && y && x!==y);
+  return ["xnxqdm","kcbh","kcmc"].some(k=>different(gradeIdentityText(a[k]),gradeIdentityText(b[k]))) ||
+    different(examNature(a.ksxzmc),examNature(b.ksxzmc)) ||
+    different(gradeIdentityText(a.jhlxdm).replace(/^0/,""),gradeIdentityText(b.jhlxdm).replace(/^0/,"")) ||
+    (a.xf!=null && b.xf!=null && cleanGradeText(a.xf) && cleanGradeText(b.xf) && gradeNumber(a.xf)!==gradeNumber(b.xf));
+}
+
+function combineGradeRows(main, details) {
+  for (const r of main.concat(details)) {
+    r.restricted = gradeBlocked(r) || /评教/.test(cleanGradeText(r.zcj)+cleanGradeText(r.cjbzmc));
+  }
+  // IDs can repeat across semesters. A missing term is safe only when unique.
+  const terms = new Map();
+  for (const r of main.concat(details)) {
+    const code=cleanGradeText(r.cjdm),term=cleanGradeText(r.xnxqdm);
+    if (!code || !term) continue;
+    if (!terms.has(code)) terms.set(code,new Set());
+    terms.get(code).add(term);
+  }
+  const id = r => {
+    const code=cleanGradeText(r.cjdm), known=terms.get(code);
+    if (!code || !known || known.size===1) return code;
+    const term=cleanGradeText(r.xnxqdm);
+    return term ? JSON.stringify([term,code]) : "";
+  };
+  const course = r => r.xnxqdm && r.kcbh && r.kcmc
+    ? [r.xnxqdm, r.kcbh, r.kcmc].map(gradeIdentityText).join("|") : "";
+  const byId = indexAttempts(main, id), byCourse = indexAttempts(main, course);
+  const detailIds = indexAttempts(details, id), detailCourses = indexAttempts(details, course);
+  const used = new Set(), extra = [];
+  for (const d of details) {
+    const key = id(d), code = course(d), same=byCourse.get(code);
+    if (!key && cleanGradeText(d.cjdm) && !cleanGradeText(d.xnxqdm)) continue;
+    let row=byId.get(key);
+    if (key && (!detailIds.get(key) || (byId.has(key) && !row))) {
+      if(row)row.gradeIssue="identity-conflict";
+      continue;
+    }
+    // A changed ID must be unique in both sources. Never steal an exact match.
+    if (!row && same && detailCourses.get(code)===d && !gradeConflict(same,d) &&
+        (!id(same) || !detailIds.has(id(same))) &&
+        !/补考|重修|缓考/.test([same.ksxzmc,d.ksxzmc,same.xdfsmc,d.xdfsmc].join("")) &&
+        (!same.cjsj || !d.cjsj || same.cjsj===d.cjsj)) row=same;
+    const unavailable=d.restricted || /^(0|false|否)$/i.test(cleanGradeText(d.isactive));
+    if (!row) {
+      if (!key && byCourse.has(code)) continue;
+      extra.push({...d,detailOnly:true,_scoreSource:"apply",
+        unverifiedAttempt:unavailable || Boolean(code && byCourse.has(code) &&
+          !/补考|重修|缓考/.test(d.ksxzmc||"") &&
+          !(same && d.jhlxdm && same.jhlxdm && d.jhlxdm!==same.jhlxdm))});
+      continue;
+    }
+    if (used.has(row) || gradeConflict(row,d)) {
+      row.gradeIssue="identity-conflict";
+      continue;
+    }
+    used.add(row);
+    if (row.restricted || unavailable) {
+      // A displayed total is not inferred while the school explicitly withholds it.
+      if(unavailable && !row.restricted)row.gradeIssue="identity-conflict";
+      continue;
+    }
+    if (gradeOutOfRange(d.zcj)) {row.gradeIssue="invalid";continue;}
+    if (!isHiddenGradeScore(row.zcj) && !isHiddenGradeScore(d.zcj)
+        && cleanGradeText(row.zcj) !== cleanGradeText(d.zcj)
+        && (gradeNumber(row.zcj) === null || gradeNumber(row.zcj) !== gradeNumber(d.zcj))) {
+      row.gradeIssue="score-conflict";
+      continue;
+    }
+    for (const k of ["cjdm","xf","zxs","ksxzmc","xnxqmc","cjbzmc","lcjteaxm","cjsj",
+      "cj1","bl1","cj2","bl2","cj3","bl3","cj4","bl4"]) {
+      if (!cleanGradeText(row[k]) && cleanGradeText(d[k])) row[k] = d[k];
+    }
+    if (isHiddenGradeScore(row.zcj) && !isHiddenGradeScore(d.zcj)) {
+      row.zcj = d.zcj;
+      row.cjjd = "";
+      row._scoreSource = "apply";
+    }
+  }
+  for(const row of main) {
+    if(!used.has(row) && !row.gradeIssue && !row.restricted && isHiddenGradeScore(row.zcj))
+      row.gradeIssue="missing-detail";
+  }
+  return main.concat(extra);
+}
+
+function gradeCacheId(g) {
+  return g.scoreCode && g.termCode ? [g.termCode,g.scoreCode].join("|") : "";
+}
+
+export function reconcileGrades(result, previous = []) {
+  if (!result.grades.length && previous.length) throw new Error("成绩未读取完整，请重试");
+  const saved = indexAttempts(previous, gradeCacheId);
+  const current = indexAttempts(result.grades, gradeCacheId);
+  const sameAttempt = g => [g.termCode, g.courseCode, gradeIdentityText(g.course), examNature(g.assessmentType), gradeProgramTrack(g),g.credit].join("|");
+  const oldByCourse=indexAttempts(previous,sameAttempt);
+  const liveByCourse=indexAttempts(result.grades,sameAttempt);
+  const rows = result.grades.map(g => {
+    const key = gradeCacheId(g);
+    let old = saved.get(key);
+    const estimated=g.scoreSource==="estimated";
+    const missing=estimated || g.gradeStatus==="missing";
+    // Allow a changed record ID only for an unambiguous, otherwise identical attempt.
+    if (!saved.has(key) && key && !g.detailOnly && missing &&
+        g.termCode && g.courseCode && g.credit>0 &&
+        liveByCourse.get(sameAttempt(g))===g && !isRetakeOrMakeup(g)) {
+      const candidate=oldByCourse.get(sameAttempt(g));
+      if (candidate && candidate.scoreCode && !candidate.unverifiedAttempt && !candidate.restricted &&
+          !isRetakeOrMakeup(candidate) && !current.has(gradeCacheId(candidate)) &&
+          saved.get(gradeCacheId(candidate))===candidate) old=candidate;
+    }
+    if (g.detailOnly && old && (old.gradeStatus==="revoked" || /^(0|false|否)$/i.test(old.effective) || old.unverifiedAttempt)) return {...g,effective:old.effective,unverifiedAttempt:true};
+    if (g.detailOnly && !result.mainComplete) {
+      if (!old || current.get(key)!==g || gradeIdentityText(old.course)!==gradeIdentityText(g.course))
+        return {...g,unverifiedAttempt:true};
+      if (old.scoreFromCache) return {...g,unverifiedAttempt:true};
+    }
+    if (!old || current.get(key) !== g ||
+        !isGradeEffective(estimated?{...g,scoreSource:""}:g) ||
+        !isGradeEffective(old.scoreFromCache?{...old,scoreFromCache:false}:old) ||
+        (g.credit!=null && old.credit!=null && g.credit!==old.credit)
+        || gradeIdentityText(old.course) !== gradeIdentityText(g.course)
+        || (old.assessmentType && g.assessmentType && examNature(old.assessmentType)!==examNature(g.assessmentType))
+        || ["courseCode","planCode","publishedAt"].some(k => old[k] && g[k] && old[k] !== g[k])
+        || /撤销|作废|取消|缺考|作弊|评教|未公开|待审核/.test(g.scoreNote + g.note + g.score)) return g;
+    const next = {...g};
+    if (g.detailOnly) {
+      for (const field of ["planCode","planName","studyMode","courseCategory","courseType","natureName",
+        "gradeMethod","creditText","hours","effective"]) if (!next[field]) next[field] = old[field];
+      next.programTrack = gradeProgramTrack(next);
+      next.credit ??= old.credit;
+    }
+    if (g.gradeIssue && g.gradeIssue !== "missing-detail" &&
+        !(g.gradeIssue==="invalid" && g.incompleteParts && missing)) return next;
+    if (old.scoreSource === "estimated" || isHiddenGradeScore(old.score)) return next;
+    if (missing && !g.scoreNote && !g.restricted) {
+      Object.assign(next,{score:old.score,scoreSource:old.scoreSource,matchedCachedScore:true,scoreFromCache:true,gradeStatus:"cached",
+        gpa:old.gpa,gpaText:old.gpaText,gpaEstimated:old.gpaEstimated});
+    }
+    if (next.score === old.score && (!Number.isFinite(g.gpa) || g.gpaEstimated) &&
+        Number.isFinite(old.gpa) && !old.gpaEstimated) {
+      Object.assign(next,{gpa:old.gpa,gpaText:old.gpaText,gpaEstimated:false});
+    }
+    return next;
+  });
+  const recovered = recoverGradeDetails(rows, previous);
+  const active = new Set(rows.map(sameAttempt));
+  for (const old of previous) {
+    const key = gradeCacheId(old);
+    if (key ? current.has(key) || saved.get(key) !== old : active.has(sameAttempt(old))) continue;
+    if (!key && !old.termCode) continue;
+    const live=liveByCourse.get(sameAttempt(old));
+    if (live && oldByCourse.get(sameAttempt(old))===old && old.termCode && old.courseCode &&
+        !isRetakeOrMakeup(old) && !isRetakeOrMakeup(live) &&
+        (!old.publishedAt || !live.publishedAt || old.publishedAt===live.publishedAt)) continue;
+    if (active.has(sameAttempt(old)) && rows.some(g => !g.scoreCode && sameAttempt(g) === sameAttempt(old))) continue;
+    if (!result.mainComplete || (!result.minorComplete && gradeProgramTrack(old)==="minor")
+        || (!(result.detailCoverage ?? result.detailsAvailable) && old.detailOnly))
+      recovered.push({...old,matchedCachedScore:false,scoreFromCache:true,gradeStatus:"cached"});
+  }
+  return recovered;
+}
+
 export function parseGradeResponse(text) {
   let payload;
   try {
@@ -582,9 +810,21 @@ export function parseGradeResponse(text) {
   const total =
     Number.isFinite(rawTotal) && rawTotal >= 0 ? rawTotal : rows.length;
   if (total > rows.length) throw new Error("成绩未读取完整，请重试");
+  const detailRows = payload?.detailRows;
+  if (rows.some(r => !r || typeof r !== "object") ||
+      (Array.isArray(detailRows) && detailRows.some(r => !r || typeof r !== "object")))
+    throw new Error("成绩数据格式异常");
+  const grades = normalizeGrades(Array.isArray(detailRows) ? combineGradeRows(rows, detailRows) : rows);
+  if (!grades.length && (rows.length || detailRows?.length)) throw new Error("成绩数据格式异常");
+  const detailCoverage = payload?.detailsAvailable !== false &&
+    !(rows.length && Array.isArray(detailRows) && !detailRows.length);
   return {
-    grades: normalizeGrades(rows),
-    detailsAvailable: payload?.detailsAvailable !== false,
+    grades,
+    detailCoverage,
+    mainComplete: payload?.mainComplete !== false,
+    minorComplete: payload?.minorComplete !== false,
+    detailsAvailable: detailCoverage &&
+      !grades.some(g=>g.gradeIssue),
     total,
   };
 }
@@ -604,7 +844,11 @@ export function isPassedCreditGrade(grade) {
   if (!Number.isFinite(grade?.credit) || grade.credit <= 0) return false;
   if (grade.gpa === 0) return false;
   const rawScore = cleanGradeText(grade?.score);
-  if (/不及格|不合格|未通过|缺考|作弊/.test(rawScore)) return false;
+  if (isHiddenGradeScore(rawScore) || grade.scoreSource === "estimated") return false;
+  if (/^(?:待定|未修|在修|未出成绩|未录入|暂缺|未通过)$/.test(rawScore)) return false;
+  const numeric = gradeNumber(rawScore);
+  if (numeric !== null && (numeric < 60 || numeric > 100)) return false;
+  if (/不及格|不合格|未通过|缺考|作弊|缓考|作废|取消资格/.test(rawScore + (grade.scoreNote || ""))) return false;
   return true;
 }
 

@@ -420,9 +420,27 @@ export function parseExamResponse(text, now = new Date()) {
         : Array.isArray(payload?.data)
           ? payload.data
           : null;
-  if (!rows) {
+  if (!rows || payload?.success === false || payload?.data?.success === false) {
     const message = cleanText(payload?.message || payload?.msg);
     throw new Error(message || "考试接口返回了无法识别的数据格式");
   }
-  return normalizeExams(rows, now);
+  const total=payload?.total ?? payload?.data?.total;
+  if (total != null && (!/^\d+$/.test(String(total).trim()) || Number(total)!==rows.length))
+    throw new Error("考试安排读取不完整，请重试");
+  const exams=normalizeExams(rows, now);
+  if (exams.length!==rows.length) throw new Error("考试安排数据异常，请重试");
+  const seen=new Set(), ids=new Set(), reserved=new Set(exams.map(e=>e.id));
+  return exams.filter(exam=>{
+    const {id,...fields}=exam;
+    const key=JSON.stringify(fields);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    if (ids.has(id)) {
+      let suffix=2;
+      while (reserved.has(id+"-"+suffix) || ids.has(id+"-"+suffix)) suffix++;
+      exam.id=id+"-"+suffix;
+    }
+    ids.add(exam.id);
+    return true;
+  });
 }

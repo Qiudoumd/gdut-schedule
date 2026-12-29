@@ -35,7 +35,9 @@ final class AutoDndHelper {
     static final String EXTRA_END_AT = "dnd_end_at";
     private static final int REQUEST_BASE = 47000;
     private static final int REQUEST_ONE_CLASS_OFF = 47999;
+    // Keep the alarm count bounded. Refill halfway through even if midnight jobs are delayed.
     private static final int MAX_WINDOWS = 60;
+    private static final String KEY_REFILL_AT = "dnd_refill_at";
     private static final int MAX_STORED_WINDOWS = 600;
 
     private AutoDndHelper() {}
@@ -167,6 +169,7 @@ final class AutoDndHelper {
         long leadMs = (prefs.getInt(KEY_LEAD_MINUTES, 1) >= 5 ? 5L : 1L) * 60_000L;
         long now = System.currentTimeMillis();
         int scheduled = 0;
+        long refillAt = 0;
         boolean insideWindowNow = false;
 
         try {
@@ -197,10 +200,12 @@ final class AutoDndHelper {
                     endAt
                 );
                 scheduled += 1;
+                if (scheduled == MAX_WINDOWS / 2) refillAt = endAt;
             }
         } catch (Exception ignored) {}
 
-        prefs.edit().putInt(KEY_SCHEDULED_COUNT, scheduled).apply();
+        prefs.edit().putInt(KEY_SCHEDULED_COUNT, scheduled)
+            .putLong(KEY_REFILL_AT, scheduled == MAX_WINDOWS ? refillAt : 0L).apply();
         if (insideWindowNow) {
             handleDndOn(appContext);
         } else {
@@ -294,6 +299,11 @@ final class AutoDndHelper {
         if (context == null) return;
         Context appContext = context.getApplicationContext();
         SharedPreferences prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        long refillAt = prefs.getLong(KEY_REFILL_AT, 0L);
+        if (refillAt > 0 && System.currentTimeMillis() >= refillAt && prefs.getBoolean(KEY_ENABLED, false)) {
+            reschedule(appContext);
+            return;
+        }
         restoreIfManaged(appContext, prefs);
     }
 

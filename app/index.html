@@ -89,32 +89,18 @@
 
       <div class="dialog-backdrop hidden" id="release-sheet" role="dialog" aria-modal="true" aria-labelledby="release-heading">
         <div class="dialog">
-        <div class="news-heading"><span>广工课表　/　v3.1.1</span><button aria-label="关闭公告" class="dismiss-news"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
-        <h2 id="release-heading">这次更新了什么？</h2>
-        <div class="n-switch" role="group" aria-label="公告分类"><button type="button" aria-pressed="true">新增功能</button><button type="button" aria-pressed="false">体验优化</button><button type="button" aria-pressed="false">问题修复</button></div>
+        <div class="news-heading"><span>广工课表　/　v3.1.2</span><button aria-label="关闭公告" class="dismiss-news"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+        <h2 id="release-heading">本次修复</h2>
         <div class="news-body" tabindex="0">
-          <div class="n-list" >
-            <div class="n-item"><i><svg viewBox="0 0 24 24"><path d="m2 9 10-5 10 5-10 5zM6 11v6q6 5 12 0v-6M22 9v7"/></svg></i><div><b>学习计划与四六级</b><p>点「学业」右上角的三点，查看毕业进度和历次四六级成绩。</p></div></div>
-            <div class="n-item"><i><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M9 10v11m6-11v11"/></svg></i><div><b>历史课表</b><p>点课表上方的学期，回看往期课程和自定义安排。</p></div></div>
-            <div class="n-item"><i><svg viewBox="0 0 24 24"><path d="M4 5h10v14H4zM14 8h6v8h-6M7 9h4M7 13h4"/></svg></i><div><b>共享课表</b><p>课程重叠时，可点按切换叠卡，或上下同时查看。</p></div></div>
-            <div class="n-item"><i><svg viewBox="0 0 24 24"><path d="M5 10a7 7 0 0 1 14 0v5l2 2H3l2-2zM10 20q2 2 4 0"/></svg></i><div><b>提醒与桌面组件</b><p>「今日与明日」展示下一门课和明天首课，点按可看详情。</p></div></div>
-            <div class="n-item"><i><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg></i><div><b>自动备份</b><p>每天首次修改前自动备份，最多保留 7 份。可在「我的」恢复。</p></div></div></div>
-          <div class="n-list" hidden>
-            <div class="n-item"><div><b>学业入口</b><p>「成绩」更名为「学业」，更多功能统一放在右上角的三点菜单。</p></div></div>
-            <div class="n-item"><div><b>成绩筛选</b><p>主修、辅修与课程性质可分别筛选，切换后菜单保持展开。</p></div></div>
-            <div class="n-item"><div><b>课程详情</b><p>查看课程详情后可逐级返回，长列表上下边缘渐隐。</p></div></div>
-            <div class="n-item"><div><b>学期切换</b><p>切换学期前先确认，保留原课表和自定义课程。</p></div></div>
-            <div class="n-item"><div><b>共享课表</b><p>共享课表按实际时段显示半节课和连续多节课。</p></div></div>
-            <div class="n-item"><div><b>下载选源</b><p>发现新版后可手动选择下载源，查询专用线路单独标注。</p></div></div>
-            <div class="n-item"><div><b>提醒与组件</b><p>轻点课程提醒或桌面组件，直接查看课程详情。</p></div></div></div>
-          <div class="n-list" hidden>
-            <div class="n-item"><div><b>课程提醒</b><p>减少灵动岛提醒重复出现或未按时收回的情况。</p></div></div>
-            <div class="n-item"><div><b>主辅修识别</b><p>修复选修课被误归为辅修的问题。</p></div></div>
-            <div class="n-item"><div><b>学分统计</b><p>修正部分学习计划已修学分和在修状态显示异常。</p></div></div>
-            <div class="n-item"><div><b>页面闪烁</b><p>修复切换四六级成绩和学习计划筛选时的闪烁。</p></div></div>
-            <div class="n-item"><div><b>筛选动画</b><p>修复必修、选修的选中效果延迟显示。</p></div></div>
-            <div class="n-item"><div><b>课程时段</b><p>修正共享课表中部分课程的起止时间。</p></div></div>
-            <div class="n-item"><div><b>关闭弹窗</b><p>修复点击弹窗关闭按钮后残留的阴影。</p></div></div></div></div>
+          <div class="n-list" role="list">
+            <div class="n-item" role="listitem"><i aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18v15H3zM7 3v6m10-6v6M3 11h18M8 16l3 3 5-5"/></svg></i><p>修复部分用户升级后好友课表和考试安排消失的问题，支持恢复历史记录。</p></div>
+            <div class="n-item" role="listitem"><i aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16M6 16v-5m6 5V4m6 12V8"/></svg></i><p>修复刷新后成绩消失和分项成绩缺失的问题。</p></div>
+            <div class="n-item" role="listitem"><i aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4zM8 9h8M8 13h6M8 17h3"/></svg></i><p>修复四六级记录缺失和同步失败未提示的问题，减少异常重试。</p></div>
+            <div class="n-item" role="listitem"><i aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9l10-5 10 5-10 5zM6 11v6q6 5 12 0v-6M22 9v7"/></svg></i><p>修复学习计划缺课、已结课误列待修和学分统计异常。</p></div>
+            <div class="n-item" role="listitem"><i aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h12M9 12h12M9 18h12M2 6l1 1 3-3M2 12l1 1 3-3M2 18l1 1 3-3"/></svg></i><p>修复部分课程已修、在修和待修状态判断错误的问题。</p></div>
+            <div class="n-item" role="listitem"><i aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11V5l3 3a8 8 0 0 1 13 4M20 13v6l-3-3a8 8 0 0 1-13-4"/></svg></i><p>修复教务同步异常时可能覆盖本地数据的问题。</p></div>
+          </div>
+        </div>
         <button class="primary-button" id="read-news">知道了</button>
         </div>
       </div>
@@ -690,7 +676,7 @@
                   </svg>
                 </div>
                 <div>
-                  <p class="card-kicker">广东工业大学 · v3.1.1</p>
+                  <p class="card-kicker">广东工业大学 · v3.1.2</p>
                   <h2>我的课表</h2>
                   <p id="account-status" class="profile-status">未连接学校教务</p>
                 </div>
@@ -720,7 +706,7 @@
               <div class="app-update-copy">
                 <div class="app-update-title-line">
                   <strong>应用版本与更新</strong>
-                  <span id="app-update-pill" class="count-pill">v3.1.1</span>
+                  <span id="app-update-pill" class="count-pill">v3.1.2</span>
                 </div>
                 <p id="app-update-sub" class="settings-copy compact-copy">每次启动自动静默检查 · 国内实时加速源</p>
               </div>
@@ -2035,7 +2021,7 @@
           <div class="app-update-ver-compare">
             <div class="app-update-ver-box">
               <small>当前版本</small>
-              <strong id="app-update-ver-current">v3.1.1</strong>
+              <strong id="app-update-ver-current">v3.1.2</strong>
             </div>
             <span class="app-update-ver-arrow" aria-hidden="true">→</span>
             <div class="app-update-ver-box">

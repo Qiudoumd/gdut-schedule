@@ -75,7 +75,7 @@ public class LoginActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backInvokedCallback = Api33Back.register(this, this::handleBackNavigation);
         }
-        webView.loadUrl(LOGIN_URL);
+        if (!paused()) webView.loadUrl(LOGIN_URL);
     }
 
     @Override
@@ -277,16 +277,43 @@ public class LoginActivity extends Activity {
                 }
 
                 @Override
+                public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                    return SchoolWebPolicy.intercept(LoginActivity.this,req);
+                }
+
+                @Override
+                public void onReceivedHttpError(WebView view, WebResourceRequest req, android.webkit.WebResourceResponse res) {
+                    SchoolWebPolicy.record(LoginActivity.this,req,res,LOGIN_URL);
+                    paused();
+                }
+
+                @Override
                 public void onPageFinished(WebView view, String url) {
                     progressBar.setVisibility(View.GONE);
                     handler.removeCallbacks(verifyPermission);
-                    handler.postDelayed(verifyPermission, 900);
+                    if (paused() || url==null || !url.startsWith("https://jxfw.gdut.edu.cn/")) return;
+                    view.evaluateJavascript(SchoolGuard.NOTICE_JS+"(document)", value -> {
+                        if (isFinishing() || isDestroyed() || !url.equals(view.getUrl())) return;
+                        SchoolGuard.report(LoginActivity.this,LOGIN_URL,200,value,null);
+                        if (!paused()) handler.postDelayed(verifyPermission,900);
+                    });
                 }
             }
         );
     }
 
+    private boolean paused() {
+        String message=SchoolGuard.warning(this,LOGIN_URL);
+        if(message==null)message=SchoolGuard.warning(this,API_PROBE_PREFIX);
+        if(message==null)return false;
+        handler.removeCallbacks(verifyPermission);
+        reverifyPending=false;
+        statusText.setText(message);
+        return true;
+    }
+
     private void verifyTimetableAccess(String url) {
+        if (paused()) return;
         if (authenticated || isFinishing() || isDestroyed() || url == null) return;
         Uri parsed = Uri.parse(url);
         if (!"jxfw.gdut.edu.cn".equalsIgnoreCase(parsed.getHost())) {
@@ -316,6 +343,7 @@ public class LoginActivity extends Activity {
                         () -> {
                             verifying = false;
                             if (isFinishing() || isDestroyed()) return;
+                            if (paused()) return;
                             if (hasAccess) {
                                 authenticated = true;
                                 statusText.setText("认证成功，正在载入课表…");
@@ -360,6 +388,7 @@ public class LoginActivity extends Activity {
         for (int hop = 0; hop < 5; hop += 1) {
             HttpURLConnection connection = null;
             try {
+                SchoolGuard.check(this,API_PROBE_PREFIX);
                 URL target = new URL(currentUrl);
                 if (!"https".equalsIgnoreCase(target.getProtocol())
                     || !"jxfw.gdut.edu.cn".equalsIgnoreCase(target.getHost())) {
@@ -374,6 +403,7 @@ public class LoginActivity extends Activity {
                 connection.setInstanceFollowRedirects(false);
 
                 int status = connection.getResponseCode();
+                SchoolGuard.report(this, API_PROBE_PREFIX,status,null,connection.getHeaderField("Retry-After"));
                 cookie = MainActivity.mergeResponseCookies(cookie, connection);
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                     String location = connection.getHeaderField("Location");
@@ -401,6 +431,8 @@ public class LoginActivity extends Activity {
                 }
 
                 String result = output.toString().replace("\uFEFF", "").trim();
+                SchoolGuard.report(this,API_PROBE_PREFIX,200,result,null);
+                if (SchoolGuard.warning(this,API_PROBE_PREFIX)!=null) return false;
                 if (result.contains("统一身份认证") || result.contains("login!welcome")) {
                     return false;
                 }

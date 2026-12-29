@@ -133,9 +133,9 @@ test("exam schedule uses the native POST bridge and a truthful empty state", asy
 
   assert.match(bundler, /readFile\(join\(appDir, "src", "exams\.js"\), "utf8"\)/);
   assert.match(bundler, /examsBundle/);
-  assert.match(manifest, /android:versionCode="57"/);
-  assert.match(manifest, /android:versionName="3\.1\.1"/);
-  assert.match(pkg, /"version": "3\.1\.1"/);
+  assert.match(manifest, /android:versionCode="58"/);
+  assert.match(manifest, /android:versionName="3\.1\.2"/);
+  assert.match(pkg, /"version": "3\.1\.2"/);
 });
 
 test("exam cards stay compact until details open and sync onto the timetable", async () => {
@@ -346,7 +346,7 @@ test("actions use the in-app confirmation sheet instead of browser dialogs", asy
   assert.match(app, /function requestConfirmation/);
   assert.match(app, /function settleConfirmation/);
   assert.match(app, /event\.key === "Escape"/);
-  assert.equal((app.match(/await requestConfirmation\(/g) || []).length, 5);
+  assert.equal((app.match(/await requestConfirmation\(/g) || []).length, 7);
   assert.doesNotMatch(app, /window\.(confirm|alert|prompt)\s*\(/);
   assert.match(styles, /\.confirm-dialog\s*\{/);
   assert.match(styles, /\.confirm-dialog-detail\s*\{/);
@@ -406,8 +406,8 @@ test("focus notification keeps the confirmed island payload and one left icon", 
   // v1.7 carried POST_PROMOTED_NOTIFICATIONS; without it Android 16 rejects
   // the promoted-ongoing flag and HyperOS never routes the notification to the
   // island. Dropping this permission is exactly what removed the island.
-  assert.match(manifest, /android:versionCode="57"/);
-  assert.match(manifest, /android:versionName="3\.1\.1"/);
+  assert.match(manifest, /android:versionCode="58"/);
+  assert.match(manifest, /android:versionName="3\.1\.2"/);
   assert.match(manifest, /android\.permission\.POST_PROMOTED_NOTIFICATIONS/);
 
   // The exact MIUI focus template that rendered on the device.
@@ -823,7 +823,7 @@ test("v2.17 uses a dedicated background adjuster for gestures and draft persiste
   assert.match(app, /--preview-background-y/);
   assert.match(
     app,
-    /const schedulePromise = fetchFromWebView\(\);\s*const examPromise = syncExams\(\{ silent: true,\s*scheduleReady: state\.semester && state\.semester !== SEMESTER \? schedulePromise : null,\s*\}\);/,
+    /const schedulePromise=fetchFromWebView\(\);[\s\S]*?syncExams\(\{silent:true,scheduleReady:ready\}\)/,
   );
   assert.match(app, /--preview-background-scale/);
   assert.match(app, /backgroundPreviewTimetable\.innerHTML/);
@@ -975,9 +975,9 @@ test("v2.17 uses a dedicated background adjuster for gestures and draft persiste
     scheduler,
     /long notifyAt = event\.optLong\("notifyAt", startAt - LEAD_MS\);[\s\S]*?long expireAt = event\.optLong\("expireAt", endAt\);[\s\S]*?setExact\(\s*alarms,\s*expireAt,\s*cancelIntent\(context, event, eventBase \+ 2\)\s*\)/,
   );
-  assert.match(manifest, /android:versionCode="57"/);
-  assert.match(manifest, /android:versionName="3\.1\.1"/);
-  assert.match(pkg, /"version": "3\.1\.1"/);
+  assert.match(manifest, /android:versionCode="58"/);
+  assert.match(manifest, /android:versionName="3\.1\.2"/);
+  assert.match(pkg, /"version": "3\.1\.2"/);
 });
 
 test("startup defers hidden views and expensive scheduler work", async () => {
@@ -1329,7 +1329,7 @@ test("permission guide exposes 4 required background checks, OEM intents, Scheme
   assert.match(main, /protected void onNewIntent\(Intent intent\)/);
   assert.match(widgetStore, /!tasksTruncated \|\| remaining\.length\(\) == 0/);
   assert.match(examsView, /state\.officialExams\.length > 0/);
-  assert.match(lockfile, /"version": "3\.1\.1"/);
+  assert.match(lockfile, /"version": "3\.1\.2"/);
 
   // Guard against requestId format drift between JS refreshFocusStatus and MainActivity regex.
   const requestIdRegexMatch = main.match(

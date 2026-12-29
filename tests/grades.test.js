@@ -444,10 +444,10 @@ test("estimates score and GPA from split scores when main score is hidden or pen
   assert.equal(reloaded[1].scoreSource, "apply");
   assert.equal(reloaded[1].gpaEstimated, true);
 
-  // Weighted GPA includes U1 (3.6 * 2) and U2 (4.2 * 3) = (7.2 + 12.6) / 5 = 3.96
+  // Only U2 has a reported total. U1 is a reference estimate.
   const summary = summarizeGradeData(reloaded);
-  assert.equal(summary.cumulative.includedCount, 2);
-  assert.equal(formatGradeGpa(summary.cumulative.gpa), "3.960");
+  assert.equal(summary.cumulative.includedCount, 1);
+  assert.equal(formatGradeGpa(summary.cumulative.gpa), "4.200");
 
   // Helper edge cases
   assert.equal(estimateScoreFromSplits([{ score: "90", ratio: 30 }]), null);

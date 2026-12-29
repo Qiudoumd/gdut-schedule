@@ -113,6 +113,7 @@ function formatPublishDate(raw) {
 function computeSplitBarPercents(splits) {
   if (!splits.every(item => Number.isFinite(item.ratio) && item.ratio > 0)) return [];
   const total = splits.reduce((sum,item)=>sum+item.ratio,0);
+  if (total<=1.000001 && splits.some(item=>item.percentUnit)) return [];
   const factor = Math.abs(total - 1) < 0.00001 ? 100 : 1;
   return Math.abs(total * factor - 100) < 0.01 ? splits.map(item=>item.ratio * factor) : [];
 }
@@ -132,7 +133,17 @@ export function gradeCourseMarkup(grade, { highlightQuery = "", showTermBadge = 
       : grade.scoreSource === "apply"
         ? "来自查卷明细"
         : "";
+  const statusNote = grade.scoreSource==="estimated" ? "估算 · 不计 GPA"
+    : grade.scoreFromCache ? "历史 · 不计 GPA"
+    : grade.gradeStatus==="evaluation" ? "评教限制"
+    : grade.gradeStatus==="revoked" ? "成绩已撤销"
+    : grade.gradeStatus==="pending" ? "成绩暂未公布"
+    : !grade.score && grade.splits?.length && !grade.gradeIssue ? "总评暂缺"
+    : "";
   const notes = [
+    statusNote==="总评暂缺" ? "教务未返回总评，分项或占比不足以可靠估算" : "",
+    ({"identity-conflict":"课程信息不一致","score-conflict":"两处总成绩不一致","invalid":"成绩数据异常","missing-detail":"缺少查卷记录"})[grade.gradeIssue] || "",
+    grade.scoreFromCache ? "历史成绩" : grade.unverifiedAttempt ? "修读记录未确认" : "",
     grade.splitsFromCache ? "历史分项" : "",
     sourceNote,
     grade.assessmentType,
@@ -171,7 +182,7 @@ export function gradeCourseMarkup(grade, { highlightQuery = "", showTermBadge = 
           ${
             counted
               ? `${grade.gpaEstimated ? "参考绩点" : "绩点"} ${escapeHtml(grade.gpaText || formatGradeGpa(grade.gpa))}`
-              : "未计入 GPA"
+              : statusNote || "未计入 GPA"
           }
         </span>
       </div>
@@ -1134,7 +1145,7 @@ export function renderGrades() {
     ? `${allSummary.semesterCount} 个学期 · ${summary.courseCount} 门${filterTag}课程`
     : "尚未同步";
   elements.gradeLastSync.textContent = state.gradeFetchedAt
-    ? `最近同步：${new Date(state.gradeFetchedAt).toLocaleString("zh-CN")}`
+    ? (state.gradePartial ? "部分同步 · " : "") + `最近同步：${new Date(state.gradeFetchedAt).toLocaleString("zh-CN")}`
     : "还没有成绩数据";
 
   let statusText = "";

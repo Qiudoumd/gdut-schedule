@@ -10168,27 +10168,23 @@ html[data-theme="dark"] [data-ui-variant="google-pure"] .course-note-status {
 #app-update-notes-box strong{display:block;margin-bottom:6px;font-size:15px}
 #app-update-notes-list{overflow-wrap:anywhere}
 
-#release-sheet .dialog{display:flex;flex-direction:column;box-sizing:border-box;width:min(352px,calc(100vw - 32px));height:min(452px,calc(100vh - 80px));height:min(452px,calc(100dvh - 80px));max-height:100%;padding:12px 18px 16px;overflow:hidden;margin:auto;flex:none}
+#release-sheet .dialog{display:flex;flex-direction:column;box-sizing:border-box;width:min(352px,calc(100vw - 32px));height:auto;max-height:calc(100vh - 64px);max-height:calc(100dvh - 64px);padding:12px 18px 16px;overflow:hidden;margin:auto;flex:none}
 #release-sheet .dialog>:not(.news-body){flex:none}
 #release-sheet h2{font-size:21px;margin:0 0 12px}
-#release-sheet .n-switch{display:flex;background:light-dark(#e8edf5,#2d3543);border-radius:22px;padding:3px}
-#release-sheet .n-switch button{border:0;background:transparent;color:inherit;font:500 13px system-ui;flex:1;min-height:34px;border-radius:20px;padding:0}
-#release-sheet .n-switch button[aria-pressed=true]{background:light-dark(white,#48556c);color:light-dark(#0959d2,#dae6ff);font-weight:650;box-shadow:0 1px 4px #102c5515}
-#release-sheet .news-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:none;margin-top:4px;mask-image:linear-gradient(transparent,#000 8px,#000 calc(100% - 11px),transparent)}
+#release-sheet .news-body{flex:0 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:none;margin-top:4px;mask-image:linear-gradient(transparent,#000 8px,#000 calc(100% - 11px),transparent)}
 #release-sheet .news-body::-webkit-scrollbar{display:none}
 #release-sheet .n-list{padding:3px 0 9px}
-#release-sheet .n-item{display:flex;gap:11px;padding:11px 2px;align-items:flex-start}
+#release-sheet .n-item{display:flex;gap:11px;padding:9px 2px;align-items:center}
 #release-sheet .n-item+.n-item{border-top:1px solid light-dark(#e4eaf2,#313945)}
 #release-sheet .n-item i{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:12px;background:light-dark(#e0ebff,#253b55);color:light-dark(#155bc1,#b4ceff)}
 #release-sheet .n-item:nth-child(2) i{background:light-dark(#eee6ff,#40335e);color:light-dark(#7334af,#dbc6ff)}
 #release-sheet .n-item:nth-child(3) i{background:light-dark(#d9f4ea,#193e35);color:light-dark(#11664e,#9ce5cd)}
 #release-sheet .n-item svg{width:19px;height:19px}
 #release-sheet .n-item b{font-size:14px;font-weight:650}
-#release-sheet .n-item p{font-size:13px;line-height:1.55;margin:3px 0 0;color:light-dark(#536174,#becada)}
+#release-sheet .n-item p{font-size:14px;line-height:1.5;margin:0;color:light-dark(#536174,#becada)}
 #release-sheet #read-news{margin-top:8px;min-height:42px}
 #release-sheet .n-list[hidden]{display:none!important}
 #release-sheet .n-item>div{min-width:0;overflow-wrap:anywhere}
-#release-sheet .n-switch button{min-width:0;cursor:pointer}
 #release-sheet .news-body{-webkit-mask-image:linear-gradient(transparent,#000 8px,#000 calc(100% - 11px),transparent)}
 @media(max-height:480px){
   #release-sheet .dialog{height:calc(100vh - 32px);height:calc(100dvh - 32px);padding:6px 14px 10px}
@@ -10201,12 +10197,10 @@ html[data-theme="dark"] #release-sheet{color-scheme:dark}
 @supports not (color:light-dark(white,black)){
   #release-sheet .dialog{background:#f8faff;color:#17202c}
   #release-sheet .news-heading,#release-sheet .n-item i{color:#155bc1}
-  #release-sheet .n-switch,#release-sheet .n-item i{background:#e8edf5}
-  #release-sheet .n-switch button[aria-pressed=true]{background:white;color:#0959d2}
+  #release-sheet .n-item i{background:#e8edf5}
   #release-sheet .n-item p{color:#536174}
   html[data-theme="dark"] #release-sheet .dialog{background:#1a202b;color:#ecf2ff}
   html[data-theme="dark"] #release-sheet .news-heading,html[data-theme="dark"] #release-sheet .n-item i{color:#b4ceff}
-  html[data-theme="dark"] #release-sheet .n-switch,html[data-theme="dark"] #release-sheet .n-item i{background:#2d3543}
-  html[data-theme="dark"] #release-sheet .n-switch button[aria-pressed=true]{background:#48556c;color:#dae6ff}
+  html[data-theme="dark"] #release-sheet .n-item i{background:#2d3543}
   html[data-theme="dark"] #release-sheet .n-item p{color:#becada}
 }

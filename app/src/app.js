@@ -44,7 +44,7 @@ import {
   gradesTowardGpa,
   normalizeGrades,
   parseGradeResponse,
-  recoverGradeDetails,
+  reconcileGrades,
   summarizeGradeData,
 } from "./grades.js";
 import {
@@ -183,6 +183,7 @@ import {
 import { renderGrades } from "./grades-view.js";
 
 function setView(view) {
+  if (view !== "grades") appActions.cancelAcademicWait?.();
   appActions.leaveNotificationFocus?.();
   appActions.leaveHistory?.();
   document.body.classList.remove("is-keyboard-open");
@@ -527,6 +528,9 @@ function persistedGradeState() {
   return {
     schemaVersion: 1,
     grades: state.grades,
+    owner: localStorage.getItem("gdut-school-owner-v1") || "",
+    partial: Boolean(state.gradePartial),
+    completeAt: state.gradeCompleteAt || null,
     fetchedAt: state.gradeFetchedAt,
     authenticated: state.gradeAuthenticated,
   };
@@ -542,6 +546,9 @@ function loadGradeState() {
   try {
     const saved = JSON.parse(localStorage.getItem(GRADE_STORAGE_KEY));
     if (!saved) return false;
+    if (saved.owner && saved.owner !== localStorage.getItem("gdut-school-owner-v1")) return false;
+    state.gradePartial = Boolean(saved.partial || state.grades.some(g=>g.scoreFromCache||g.unverifiedAttempt));
+    state.gradeCompleteAt = Number(saved.completeAt) || null;
     const hadRows = Array.isArray(saved.grades);
     state.grades = normalizeGrades(hadRows ? saved.grades : []);
     state.gradeFetchedAt = Number(saved.fetchedAt) || null;
@@ -3155,9 +3162,10 @@ function render() {
 
 
 function detachPreviousPartner() {
-  if (!state.partnerSchedule || state.partnerSchedule.semester === state.semester) return;
-  state.partnerSchedule = null;
-  state.partnerMode = "me";
+  if (state.partnerSchedule?.semester === state.semester) return;
+  state.partnerSchedule = loadPartnerScheduleFromStorage();
+  state.partnerMode = state.partnerSchedule ? "compare" : "me";
+  if (state.partnerSchedule) applyPartnerColorTheme(state.partnerSchedule.color);
   state.examPartnerFilter = "all";
 }
 
@@ -3251,6 +3259,7 @@ function consumeApiPayload(payload, { confirmed = false, preserveView = false } 
     throw error;
   }
   if(semesterChanged){
+    scheduleLegacyRecovery();
     appActions.invalidateRoomQuery?.();
     appActions.leaveHistory?.();
     renderExams();
@@ -3362,19 +3371,35 @@ function consumeExamText(text) {
   renderExams();
 }
 
-async function fetchExamsFromWebView(scheduleReady) {
+async function fetchExamsFromWebView(scheduleReady, silent=false) {
   const epoch = state.dataEpoch;
+  if (scheduleReady) await scheduleReady;
+  if (epoch !== state.dataEpoch) return;
+  if (state.semester && state.semester !== SEMESTER)
+    throw new Error("新学期课表尚未同步，已保留原学期考试");
+  const pause=typeof window!=="undefined" && window.GDUTSchedule?.schoolSyncWarning?.();
+  if(pause)throw new Error(pause);
   const bridgeResult = requestExamsViaBridge();
   if (!bridgeResult) {
     throw new Error("当前环境没有学校登录会话，请使用 Android 安装包。");
   }
   const text = await bridgeResult;
   if (epoch !== state.dataEpoch) return;
-  // Keep requests parallel, but commit exams only after the timetable switches.
-  if (scheduleReady) await scheduleReady;
-  if (epoch !== state.dataEpoch) return;
   if (state.semester && state.semester !== SEMESTER) {
     throw new Error("新学期课表尚未同步，已保留原学期考试");
+  }
+  if (state.officialExams.length && !parseExamResponse(text).length) {
+    const previous=state.officialExams;
+    const keep="教务未返回考试，已保留原安排";
+    if (silent) throw new Error(keep);
+    const clear=await requestConfirmation({
+      title:"清空本学期教务考试？",
+      message:"教务本次未返回考试。清空后将移除原有的 "+previous.length+" 场教务考试及相应提醒，自定义考试不受影响。",
+      confirmLabel:"清空教务考试",cancelLabel:"保留原安排"
+    });
+    if (epoch!==state.dataEpoch) return;
+    if (!clear || previous!==state.officialExams || (state.semester && state.semester!==SEMESTER))
+      throw new Error(keep);
   }
   consumeExamText(text);
 }
@@ -3388,7 +3413,7 @@ async function syncExams({ silent = false, scheduleReady } = {}) {
   state.examError = "";
   renderExams();
   try {
-    await fetchExamsFromWebView(scheduleReady);
+    await fetchExamsFromWebView(scheduleReady,silent);
     if(requestEpoch!==state.dataEpoch)return;
     if(!silent){
       const changed=state.officialExams.filter(e=>!previousKeys.has(examDiffKey(e)));
@@ -3441,10 +3466,12 @@ function requestGradesViaBridge() {
 
 function consumeGradeText(text) {
   const result = parseGradeResponse(text);
-  state.grades = result.detailsAvailable
-    ? result.grades
-    : recoverGradeDetails(result.grades, state.grades);
+  state.grades = reconcileGrades(result, state.grades);
   state.gradeFetchedAt = Date.now();
+  state.gradePartial = !result.mainComplete || !result.detailsAvailable || !result.minorComplete ||
+    state.grades.some(g=>g.scoreFromCache||g.unverifiedAttempt);
+  if (!state.gradePartial)
+    state.gradeCompleteAt = state.gradeFetchedAt;
   state.gradeAuthenticated = true;
   state.gradeHasSynced = true;
   state.gradeError = "";
@@ -3456,17 +3483,35 @@ function consumeGradeText(text) {
 
 async function fetchGradesFromWebView() {
   const epoch = state.dataEpoch;
+  const owner = localStorage.getItem(profileKey);
   const bridgeResult = requestGradesViaBridge();
   if (!bridgeResult) {
     throw new Error("当前环境没有学校登录会话，请使用 Android 安装包。");
   }
   const text = await bridgeResult;
-  if (epoch !== state.dataEpoch) return;
+  if (epoch !== state.dataEpoch || owner !== localStorage.getItem(profileKey)) return;
   consumeGradeText(text);
 }
 
-async function syncGrades({ silent = false } = {}) {
-  if (state.gradeSyncing || (!silent && state.loginPending)) return;
+let pendingGradeSync;
+function syncGrades({ silent = false, after = null } = {}) {
+  if (pendingGradeSync && pendingGradeSync.epoch === state.dataEpoch) return pendingGradeSync.promise;
+  if (!silent && state.loginPending) return Promise.resolve();
+  const job = {epoch:state.dataEpoch};
+  pendingGradeSync = job;
+  const start=()=>{
+    if(job.epoch!==state.dataEpoch)return;
+    const pause=window.GDUTSchedule?.schoolSyncWarning?.();
+    if(pause){state.gradeError=pause;if(!silent)toast(pause);return;}
+    return runGradeSync(silent);
+  };
+  job.promise = (after ? Promise.resolve(after).then(start,start) : Promise.resolve(start())).finally(() => {
+    if (pendingGradeSync === job) pendingGradeSync = null;
+  });
+  return job.promise;
+}
+
+async function runGradeSync(silent) {
   const epoch=state.dataEpoch;
   state.gradeSyncing = true;
   state.gradeError = "";
@@ -3474,8 +3519,7 @@ async function syncGrades({ silent = false } = {}) {
   try {
     await fetchGradesFromWebView();
     if(epoch!==state.dataEpoch)return;
-    if(!silent){academicSync.importAll();syncCreditAudit({silent:true});}
-    if (!silent) toast("成绩已更新");
+    if (!silent) toast(state.gradePartial?"成绩部分同步，保留历史记录":"成绩已更新");
   } catch (error) {
     if(epoch!==state.dataEpoch)return;
     state.gradeError = error.message || String(error);
@@ -3484,8 +3528,12 @@ async function syncGrades({ silent = false } = {}) {
     }
     if (!silent) toast(state.gradeError);
   } finally {
-    state.gradeSyncing = false;
-    renderGrades();
+    if (pendingGradeSync?.epoch === epoch) {
+      state.gradeSyncing = false;
+      appActions.refreshAcademicResults?.("plan");
+      queueMicrotask(()=>appActions.resumeAcademicWait?.());
+      renderGrades();
+    }
   }
 }
 
@@ -3513,6 +3561,110 @@ async function fetchFromWebView(options = {}) {
 }
 
 const profileKey="gdut-school-owner-v1", profilePrefix="gdut-school-cache-v1-";
+// Only the pre-account archive is eligible. Never inspect another named profile.
+async function restoreLegacySchedules(){
+  const key=profilePrefix+"unverified";
+  const raw=localStorage.getItem(key);
+  if(!raw)return;
+  const owner=localStorage.getItem(profileKey);
+  if(!owner)return;
+  const archive=JSON.parse(raw);
+  if(archive.claimedBy&&archive.claimedBy!==owner)return;
+  const read=k=>{try{return JSON.parse(archive[k]||"null")}catch{return null}};
+  for(const k of [GRADE_STORAGE_KEY,"gdut-academic-v1-cet","gdut-academic-v1-plan"]){
+    const knownOwner=read(k)?.owner;
+    if(knownOwner && String(knownOwner)!==owner)return;
+  }
+  const term=state.semester||SEMESTER;
+  const partnerBefore=localStorage.getItem(PARTNER_STORAGE_KEY);
+  const legacyTerm=read(STORAGE_KEY)?.semester;
+  const archivedFriends=partnerTerms(archive[PARTNER_STORAGE_KEY],legacyTerm);
+  const friend=archivedFriends?.[term];
+  const currentFriends=partnerTerms(partnerBefore,term);
+  const valid=list=>Array.isArray(list)&&list.length&&list.every(row=>row&&typeof row==="object"&&!Array.isArray(row));
+  const restoreFriend=currentFriends&&!currentFriends[term]&&
+    (valid(friend?.courses)||valid(friend?.exams))&&(friend.semester||read(STORAGE_KEY)?.semester)===term;
+  loadExamState();
+  const old=read(EXAM_STORAGE_KEY);
+  const exams=old&&read(STORAGE_KEY)?.semester===term?old:null;
+  // Keep current exam details on conflicts. Never replace an entire list
+  // just because the other category happens to be empty.
+  function collectMissing(live,rawRows,normalize){
+    const added=[], pending=[];
+    for(const raw of Array.isArray(rawRows)?rawRows:[]){
+      const [item]=normalize([raw],new Date());
+      if(!item){pending.push(raw);continue;}
+      const match=[...live,...added].find(x=>
+        (item.id && !item.id.startsWith("exam-") && item.id===x.id) ||
+        (x.course===item.course && x.date===item.date && (x.time||"")===(item.time||"")));
+      if(!match){
+        if([...live,...added].some(x=>x.id===item.id))item.id="legacy-"+(live.length+added.length)+"-"+item.id;
+        added.push(item);
+      }
+      else if(["course","date","time","location"].some(k=>(match[k]||"")!==(item[k]||"")))pending.push(raw);
+    }
+    return {added,pending};
+  }
+  const officialKey=exams?.officialExams!=null?"officialExams":"exams";
+  const {added:official,pending:pendingOfficial}=collectMissing(state.officialExams,exams?.[officialKey],normalizeExams);
+  const {added:custom,pending:pendingCustom}=collectMissing(state.customExams,exams?.customExams,normalizeCustomExams);
+  const restoreExams=official.length||custom.length;
+  if(!restoreFriend&&!restoreExams)return;
+  const what=[restoreFriend&&"好友课表及好友考试",restoreExams&&"考试安排"].filter(Boolean).join("、");
+  const epoch=state.dataEpoch,examBefore=localStorage.getItem(EXAM_STORAGE_KEY);
+  if(!await requestConfirmation({kicker:"升级恢复",title:"恢复升级前的安排？",
+    message:"旧版没有记录账号。仅当这些数据属于当前账号时才恢复，已有安排会保留。",
+    detailTitle:what,detailMeta:formatSemesterHeading(term),confirmLabel:"确认恢复",cancelLabel:"暂不恢复"}))return;
+  if(epoch!==state.dataEpoch||term!==(state.semester||SEMESTER)||state.loginPending||state.examSyncing||
+    localStorage.getItem(profileKey)!==owner||raw!==localStorage.getItem(key)||
+    (restoreFriend&&localStorage.getItem(PARTNER_STORAGE_KEY)!==partnerBefore)||
+    (restoreExams&&examBefore!==localStorage.getItem(EXAM_STORAGE_KEY)))return;
+  const entries=[];
+  if(restoreFriend){
+    entries.push([PARTNER_STORAGE_KEY,partnerUpdate(partnerBefore,term,friend)]);
+    const remaining=partnerUpdate(archive[PARTNER_STORAGE_KEY],term,null,legacyTerm);
+    if(remaining)archive[PARTNER_STORAGE_KEY]=remaining;
+    else delete archive[PARTNER_STORAGE_KEY];
+  }
+  if(restoreExams){
+    const saved=persistedExamState();
+    if(official.length){
+      saved.officialExams=[...state.officialExams,...official];
+      saved.fetchedAt=state.examFetchedAt||old.fetchedAt||null;
+    }
+    if(custom.length)saved.customExams=[...state.customExams,...custom];
+    entries.push([EXAM_STORAGE_KEY,JSON.stringify(saved)]);
+    const left={...exams};
+    if(Array.isArray(left[officialKey]))left[officialKey]=pendingOfficial;
+    if(Array.isArray(left.customExams))left.customExams=pendingCustom;
+    if([left.officialExams,left.exams,left.customExams].some(v=>v!=null&&(!Array.isArray(v)||v.length)))
+      archive[EXAM_STORAGE_KEY]=JSON.stringify(left);
+    else delete archive[EXAM_STORAGE_KEY];
+  }
+  archive.claimedBy=owner;
+  commitStorageBatch([...entries,[key,JSON.stringify(archive)]]);
+  if(restoreFriend){
+    state.partnerSchedule=loadPartnerScheduleFromStorage();
+    state.partnerMode="compare";
+    state.examPartnerFilter="all";
+    applyPartnerColorTheme(state.partnerSchedule.color);
+  }
+  if(restoreExams){state.examStateLoaded=false;loadExamState();syncFocusSchedule();}
+  render();renderExams();toast("已恢复升级前的"+what);
+}
+let recoveryTimer;
+function scheduleLegacyRecovery(){
+  clearTimeout(recoveryTimer);
+  const epoch=state.dataEpoch;
+  async function check(){
+    if(epoch!==state.dataEpoch||!localStorage.getItem(profilePrefix+"unverified"))return;
+    if(state.loginPending||state.syncing||state.examSyncing||document.hidden||document.querySelector(".dialog-backdrop:not(.hidden)")){
+      recoveryTimer=setTimeout(check,1000);return;
+    }
+    try{await restoreLegacySchedules()}catch{toast("旧数据恢复失败，请检查存储空间后重新打开应用");}
+  }
+  recoveryTimer=setTimeout(check,1200);
+}
 function isolateSchoolLogin(owner){
   const previous=localStorage.getItem(profileKey)||"";
   if(owner&&owner===previous)return;
@@ -3535,7 +3687,7 @@ function isolateSchoolLogin(owner){
   Object.assign(state,{schoolCourses:[],customCourseRules:[],hiddenSchoolCourses:[],courses:[],semester:SEMESTER,
     anchor:null,selectedWeek:null,fetchedAt:null,authenticated:false,hasSynced:false,
     officialExams:[],customExams:[],exams:[],examStateLoaded:false,examAuthenticated:false,examHasSynced:false,examFetchedAt:null,
-    grades:[],gradeStateLoaded:false,gradeHasSynced:false,gradeFetchedAt:null,gradeAuthenticated:false,
+    grades:[],gradeStateLoaded:false,gradeHasSynced:false,gradeCompleteAt:null,gradePartial:false,gradeFetchedAt:null,gradeAuthenticated:false,
     partnerSchedule:null,partnerMode:"me",examPartnerFilter:"all"});
   state.expandedExamIds.clear();
   state.currentWeekCourses=[];
@@ -3553,6 +3705,10 @@ function isolateSchoolLogin(owner){
   }
   appActions.invalidateRoomQuery?.();
   state.partnerSchedule=loadPartnerScheduleFromStorage();
+  if(state.partnerSchedule){
+    state.partnerMode="compare";
+    applyPartnerColorTheme(state.partnerSchedule.color);
+  }
   state.gradeError=state.examError=state.error="";
   state.creditAudit=null;
   state.exams=mergeExamLists(state.officialExams,state.customExams);
@@ -3563,7 +3719,7 @@ function isolateSchoolLogin(owner){
 }
 
 // Resolve identity without merging any unverified rows into the current profile.
-async function resolveLoginOwner(owner,epoch){
+async function resolveLoginOwner(owner,epoch,seed={}){
   if(owner||!window.GDUTSchedule?.openAcademic)return owner;
   for(const kind of ["plan","cet"]){
     if(epoch!==state.dataEpoch)return "";
@@ -3578,7 +3734,9 @@ async function resolveLoginOwner(owner,epoch){
         const reply=event.detail;
         if(reply?.requestId!==requestId)return;
         try{
-          const value=reply.success&&JSON.parse(reply.text).owner;
+          const payload=reply.success&&JSON.parse(reply.text);
+          const value=payload?.owner;
+          if(value&&/^[A-Za-z0-9+/]{43}=$/.test(value))seed[kind]=payload;
           finish(typeof value==="string"&&/^[A-Za-z0-9+/]{43}=$/.test(value)?value:"");
         }catch{finish("")}
       };
@@ -3591,10 +3749,35 @@ async function resolveLoginOwner(owner,epoch){
   return "";
 }
 
+// Register all jobs up front so a tap during login joins the same import.
+function beginLoginSync(epoch) {
+  const schedulePromise=fetchFromWebView();
+  const ready=Promise.allSettled([schedulePromise]);
+  const examPromise=syncExams({silent:true,scheduleReady:ready});
+  const gradePromise=syncGrades({silent:true,after:examPromise});
+  const core=Promise.allSettled([ready,examPromise,gradePromise]);
+  const academic=academicSync.importAll(false,core);
+  const audit=core.then(()=>{
+    if(epoch===state.dataEpoch&&!window.GDUTSchedule?.schoolSyncWarning?.())
+      return syncCreditAudit({silent:true});
+  });
+  const done=Promise.allSettled([academic,audit]).then(([academicResult,auditResult])=>{
+    if(epoch!==state.dataEpoch)return [];
+    const failed=[];
+    if(state.examError)failed.push("考试安排");
+    if(state.gradeError || state.gradePartial)failed.push("成绩");
+    if(academicResult.status==="rejected")failed.push("学业查询");
+    else failed.push(...(academicResult.value||[]));
+    if(auditResult.status==="rejected" || auditResult.value===false)failed.push("毕业学分");
+    return failed;
+  });
+  return {schedulePromise,examPromise,gradePromise,done};
+}
+
 async function login() {
   if (state.loginPending) return;
   const destination = state.view;
-  if(state.gradeSyncing||state.examSyncing||state.syncing)return toast("请等待教务同步完成");
+  if(state.gradeSyncing||pendingGradeSync?.epoch===state.dataEpoch||state.examSyncing||state.syncing)return toast("请等待教务同步完成");
   let loginEpoch = state.dataEpoch;
   if (window.GDUTSchedule?.openLogin) {
     state.loginPending = true;
@@ -3643,7 +3826,8 @@ async function login() {
       });
       if(loginEpoch!==state.dataEpoch)return;
       if(!timetableOwner)showLoading("正在核对教务账号…");
-      const loginOwner=await resolveLoginOwner(timetableOwner,loginEpoch);
+      const seed={};
+      const loginOwner=await resolveLoginOwner(timetableOwner,loginEpoch,seed);
       if(loginEpoch!==state.dataEpoch)return;
       if(!state.syncing&&!state.examSyncing)refreshSemester();
       loginEpoch=++state.dataEpoch;
@@ -3656,6 +3840,8 @@ async function login() {
       }
       if(!same)resetCreditAudit();
       academicSync.reset(true,loginOwner,!same);
+      academicSync.seed(seed);
+      scheduleLegacyRecovery();
       showLoading("登录成功，正在读取课表…");
       loadExamState();
       loadGradeState();
@@ -3668,20 +3854,14 @@ async function login() {
       const prevExamKeys = new Set(state.officialExams.map(examDiffKey));
       const prevGradeKeys = new Set(state.grades.map(gradeDiffKey));
 
-      // Campus APIs are independent after authentication. Start them together
-      // so the schedule no longer waits for exams or grades to finish first.
       state.syncing = true;
-      const schedulePromise = fetchFromWebView();
-      const examPromise = syncExams({ silent: true,
-        scheduleReady: state.semester && state.semester !== SEMESTER ? schedulePromise : null,
-      });
-      const gradePromise = syncGrades({ silent: true });
-      // Give core requests a head start without waiting for a slow grade endpoint.
-      Promise.race([Promise.allSettled([schedulePromise,gradePromise,examPromise]),
-        new Promise(resolve=>setTimeout(resolve,1500))]).then(()=>{
+      const {schedulePromise,examPromise,gradePromise,done}=beginLoginSync(loginEpoch);
+      // Leave the timetable usable while the remaining work finishes.
+      done.then(failed=>{
         if(loginEpoch!==state.dataEpoch)return;
-        academicSync.importAll();
-        syncCreditAudit({silent:true});
+        const pause=window.GDUTSchedule?.schoolSyncWarning?.();
+        if(pause)toast(pause);
+        else if(failed.length)toast(failed.join("、")+"未完整同步，请稍后重试");
       });
       let courseChanges = [];
       try {
@@ -3691,6 +3871,7 @@ async function login() {
         throw error;
       } finally {
         state.syncing = false;
+      queueMicrotask(()=>appActions.resumeAcademicWait?.());
         finishLoading();
       }
       if (destination === "exams") setView("exams");
@@ -3711,6 +3892,7 @@ async function login() {
       return;
     } finally {
       state.loginPending = false;
+      queueMicrotask(()=>appActions.resumeAcademicWait?.());
     }
   }
 
@@ -3866,6 +4048,7 @@ async function sync() {
     }
   } finally {
     state.syncing = false;
+      queueMicrotask(()=>appActions.resumeAcademicWait?.());
     finishLoading();
   }
 }
@@ -4475,6 +4658,8 @@ elements.clearData.addEventListener("click", async () => {
   state.tasks = [];
   state.tasksLoaded = true;
   state.grades = [];
+  state.gradePartial = false;
+  state.gradeCompleteAt = null;
   state.gradeFetchedAt = null;
   state.gradeAuthenticated = false;
   state.gradeHasSynced = false;
@@ -5498,6 +5683,7 @@ function createAcademicSync() {
   let owner=localStorage.getItem("gdut-school-owner-v1")||"";
   let loginAt=Number(localStorage.getItem("gdut-academic-login-at"))||Date.now();
   function reset(relogin=false,verifiedOwner="",switched=false) {
+    seeded.clear();
     loginAt=Date.now();
     if(relogin)safeStorageSet("gdut-academic-login-at",String(loginAt));
     else localStorage.removeItem("gdut-academic-login-at");
@@ -5517,7 +5703,13 @@ function createAcademicSync() {
   function cached(kind) {
     if (memory.has(kind)) return memory.get(kind);
     try {
-      const item = JSON.parse(localStorage.getItem(key(kind)));
+      let item = JSON.parse(localStorage.getItem(key(kind)));
+      if(kind==="plan" && Array.isArray(item?.rows) && Array.isArray(item.cols)){
+        const clean=mergeAcademicRows(kind,null,item);
+        if(!clean.rows.length){localStorage.removeItem(key(kind));return null;}
+        if(clean.rows.length!==item.rows.length)safeStorageSet(key(kind),JSON.stringify(clean));
+        item=clean;
+      }
       if ((item?.rows?.length || (kind==="cet" && item?.confirmed===true)) && Array.isArray(item.cols) && Array.isArray(item.rows)) return item;
     } catch {}
     return null;
@@ -5526,15 +5718,38 @@ function createAcademicSync() {
     if(!id)return;
     if(owner && owner!==id)throw Error("学业账号不一致");
     owner=id;
-    if(typeof profileKey!=="undefined"&&!localStorage.getItem(profileKey))safeStorageSet(profileKey,id);
+    if(typeof profileKey!=="undefined"&&!localStorage.getItem(profileKey)){
+      safeStorageSet(profileKey,id);
+      if(typeof scheduleLegacyRecovery==="function")scheduleLegacyRecovery();
+    }
     for(const kind of ["cet","plan"]){
       let old;
       try {old=JSON.parse(localStorage.getItem(previous(kind)));}catch{}
       if(old?.owner===owner&&!cached(kind)){
+        if(kind==="plan"){
+          if(!Array.isArray(old.rows)||!Array.isArray(old.cols)){localStorage.removeItem(previous(kind));continue;}
+          old=mergeAcademicRows(kind,null,old);
+          if(!old.rows.length){localStorage.removeItem(previous(kind));continue;}
+        }
         memory.set(kind,old);
         safeStorageSet(key(kind),JSON.stringify(old));
       }
       localStorage.removeItem(previous(kind));
+    }
+  }
+  const seeded=new Set();
+  function seed(tables){
+    seeded.clear();
+    for(const kind of ["plan","cet"]){
+      const item=tables[kind];
+      if(!owner||item?.owner!==owner||!Array.isArray(item.cols)||!item.cols.length||
+          !Array.isArray(item.rows)||!item.rows.length||
+          !item.rows.every(r=>Array.isArray(r)&&r.length===item.cols.length))continue;
+      const value=mergeAcademicRows(kind,item.confirmed===true?null:cached(kind),{...item,updatedAt:Date.now(),loginAt});
+      if(!value.rows.length)continue;
+      memory.set(kind,value);
+      safeStorageSet(key(kind),JSON.stringify(value));
+      seeded.add(kind);
     }
   }
   function sync(kind) {
@@ -5553,6 +5768,7 @@ function createAcademicSync() {
         if (value) {
           memory.set(kind,value);
           safeStorageSet(key(kind),JSON.stringify(value));
+          if(typeof appActions!=="undefined")queueMicrotask(()=>appActions.refreshAcademicResults?.(kind));
         }
         resolve({value,error});
       };
@@ -5561,19 +5777,28 @@ function createAcademicSync() {
         if (!e.detail.success) return finish(null,e.detail.message);
         try {
           const {cols,rows,owner:id,confirmed} = JSON.parse(e.detail.text);
+          if(confirmed===false)return finish(null,"教务未返回完整列表，已保留原记录");
           if (Array.isArray(cols) && cols.length && Array.isArray(rows) && (rows.length || (kind==="cet" && confirmed===true)) &&
               rows.every(r=>Array.isArray(r)&&r.length===cols.length)) {
             confirmOwner(id);
             const prior=cached(kind);
             const identity=id||owner||"";
-            if(!rows.length)return finish(prior||{cols,rows,confirmed:true,owner:identity,updatedAt:Date.now()});
+            if(!rows.length){
+              const empty={cols,rows,confirmed:true,owner:identity,updatedAt:Date.now(),loginAt};
+              if(prior?.rows.length && !prior.emptyPending)
+                return finish({...prior,emptyPending:true});
+              return finish(empty);
+            }
             const incoming={cols,rows,owner:identity,updatedAt:Date.now()};
-            const value=mergeAcademicRows(kind,prior,incoming,memory.has(kind)||Boolean(prior?.loginAt&&prior.loginAt===loginAt));
+            const full=kind==="cet" && confirmed===true && identity && id===identity;
+            const value=mergeAcademicRows(kind,full?null:prior,incoming,memory.has(kind)||Boolean(prior?.loginAt&&prior.loginAt===loginAt));
             value.loginAt=loginAt;
             if(!value.rows.length)return finish(null,"没有可确认的记录");
             return finish(value);
           }
-        } catch {}
+        } catch (error) {
+          if(error.message==="学业账号不一致")return finish(null,error.message);
+        }
         finish(null,"未读取到有效数据，请稍后重试");
       };
       const timer=setTimeout(()=>finish(null,"教务查询超时，请稍后重试"),30000);
@@ -5584,19 +5809,66 @@ function createAcademicSync() {
     });
     return entry.promise;
   }
-  function importAll() {
-    const run=generation;
-    if(window.GDUTSchedule?.serialAcademicReads?.()){
-      const first=pending.has("cet")?"cet":"plan";
-      sync(first).then(()=>{if(run===generation)sync(first==="cet"?"plan":"cet");});
-      return;
+  let batch;
+  function importAll(missingOnly=false,after=null) {
+    const run=generation,epoch=state.dataEpoch;
+    if(batch?.run===run&&batch.epoch===epoch)return batch.promise;
+    const live=()=>generation===run&&epoch===state.dataEpoch;
+    const serial=Boolean(after)||missingOnly||window.GDUTSchedule?.serialAcademicReads?.();
+    const order=serial && cached("cet") && !cached("plan")?["plan","cet"]:["cet","plan"];
+    const queue=order.filter(k=>!seeded.has(k)&&(!missingOnly||!cached(k)));
+    seeded.clear();
+    const job=batch={run,epoch,waiting:new Map()};
+    for(const kind of queue){
+      const entry={};
+      entry.promise=new Promise(resolve=>{entry.resolve=resolve});
+      job.waiting.set(kind,entry);
     }
-    sync("cet");
-    sync("plan");
+    job.promise=(async()=>{
+      if(after)await after;
+      const failures=[];
+      let remaining=queue;
+      for(const delay of [0,3500]){
+        if(!remaining.length||!live())return failures;
+        if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+        if(!live())return;
+        const retry=[];
+        const read=async kind=>{
+          if(!live())return;
+          const pause=window.GDUTSchedule?.schoolSyncWarning?.();
+          const result=pause?{value:null,error:pause}:await sync(kind);
+          if(live()&&!result?.value&&delay===0&&!/账号不一致|登录已过期|重新登录|访问暂受限|页面不可用|禁止访问|HTTP\s*(?:403|404|429)|未找到可读取/.test(result?.error||""))retry.push(kind);
+          else {
+            if(live()&&!result?.value)failures.push(kind==="cet"?"四六级":"学习计划");
+            job.waiting.get(kind)?.resolve(result);
+            job.waiting.delete(kind);
+          }
+        };
+        if(serial){for(const kind of remaining)await read(kind);}
+        else await Promise.all(remaining.map(read));
+        remaining=retry;
+      }
+      return failures;
+    })().finally(()=>{
+      for(const item of job.waiting.values())item.resolve(null);
+      if(batch===job)batch=null;
+    });
+    return job.promise;
   }
-  return {reset,cached,sync,importAll,isCurrent:time=>Number(time)>=loginAt};
+  function query(kind){
+    if(batch?.run===generation&&batch.epoch===state.dataEpoch&&batch.waiting.has(kind))return batch.waiting.get(kind).promise;
+    return sync(kind);
+  }
+  return {reset,cached,sync,query,seed,importAll,isCurrent:time=>Number(time)>=loginAt};
 }
 const academicSync = createAcademicSync();
+scheduleLegacyRecovery();
+// Retry an interrupted first import after process death, using only the live session.
+window.setTimeout(()=>{
+  if(state.loginPending||!state.authenticated||!window.GDUTSchedule?.openAcademic||
+     !localStorage.getItem(profileKey)||!localStorage.getItem("gdut-academic-login-at"))return;
+  if(!academicSync.cached("cet")||!academicSync.cached("plan"))academicSync.importAll(true);
+},2200);
 
 function openHistoryHome(item) {
   setView("schedule");
@@ -5663,6 +5935,13 @@ const overview=(value,detail,badge,items,bar="")=>'<section class="grade-hero-cl
 const primary=(id,t)=>'<button class="primary-button" data-p="'+id+'">'+t+'</button>'
 
 let snapshot, snapshotVersion, epoch, results, kind,historyIndex=0,planIndex=0;
+let academicRequest=0, waitingObserver;
+appActions.cancelAcademicWait=()=>{
+  academicRequest++;
+  waitingObserver?.disconnect();
+  waitingObserver=null;
+  appActions.resumeAcademicWait=null;
+};
 const emptyPanel=(name,sub)=>'<div class="ux-empty">'+icon(name.includes("备份")?"M4 4v6h6M4 10a8 8 0 1 1 1 7M12 8v5l3 1":name.includes("学期")?"M4 5h16v16H4zM8 3v4m8-4v4M4 10h16":"M5 3h14v18H5zM9 8h6M9 12h4")+'<b>'+name+'</b><small>'+sub+'</small></div>';
 function shadeEdges(){
  for(const el of box.querySelectorAll(".plan-courses,.p-scroll,.plan-body")){
@@ -5678,7 +5957,26 @@ if(typeof ResizeObserver==="function"){
  new MutationObserver(()=>requestAnimationFrame(shadeEdges)).observe(box,{subtree:true,childList:true});
 }
 let parentRoute="",keyword="",returnOffset=0,planChild;
-let switchingTab="";
+let switchingTab="",activeAcademicRoute="";
+appActions.refreshAcademicResults=updated=>{
+  if(kind!==updated||state.view!=="grades"||modal.classList.contains("hidden")||modal.classList.contains("is-closing"))return;
+  const latest=academicSync.cached(updated);
+  if(!latest||!results)return;
+  results=latest;
+  if(parentRoute || !/^[lf][0-3]$/.test(activeAcademicRoute))return;
+  const search=box.querySelector?.(".draft-search"),focused=search&&document.activeElement===search;
+  const scroll=box.querySelector?.(".plan-body,.p-scroll")?.scrollTop||0;
+  const offset=search?.selectionStart;
+  if(updated==="plan")planIndex=Math.min(planIndex,Math.max(0,studyPlans(latest).length-1));
+  show(activeAcademicRoute);
+  const pane=box.querySelector?.(".plan-body,.p-scroll");
+  if(pane)pane.scrollTop=scroll;
+  if(focused){
+    const input=box.querySelector?.(".draft-search");
+    input?.focus({preventScroll:true});
+    input?.setSelectionRange(offset,offset);
+  }
+};
 function display(title,html,parent=""){
  parentRoute=parent||(/历史|只读|校准|快照/.test(title)?"terms":"");
  const child=!!parentRoute;
@@ -5725,6 +6023,7 @@ appActions.academicBack=()=>{
 };
 modal.id="academic-dialog";
 appActions.resetAcademicDialog=()=>{
+  appActions.cancelAcademicWait();
   appActions.refreshPlanAudit=null;
   copyVersion++;copyList=[];selectedCopy=null;planChild=null;
   snapshot=null;epoch=null;results=null;kind=null;historyIndex=0;planIndex=0;
@@ -5749,6 +6048,7 @@ async function copies(){
 }
 document.querySelector("#local-copies")?.addEventListener?.("click",copies);
 function show(id){
+ if(/^[lf][0-3]$/.test(id))activeAcademicRoute=id;
  if(id==="copies")return copies();
  if(id==="toggleCopies"){
    if(safeStorageSet(copyPreference,localStorage.getItem(copyPreference)==="off"?"on":"off"))copies();
@@ -5849,28 +6149,56 @@ function show(id){
    ensureCourseAnchor(); saveState(); render(); closeDialog(modal);
  }else if(id==="cet"||id==="plan"){
    if(!elements.gradeMenu.hidden)elements.gradeMore.click();
+   appActions.cancelAcademicWait();
    kind=id;
-   const epoch=state.dataEpoch;
+   const epoch=state.dataEpoch, request=academicRequest;
+   const current=()=>request===academicRequest && epoch===state.dataEpoch && kind===id;
+   const otherDialog=()=>document.querySelector(".dialog-backdrop:not(.hidden):not(#academic-dialog)");
+   const syncing=()=>id==="plan"&&(state.syncing||state.gradeSyncing||state.loginPending);
+   let notified=false;
+   const indicateSync=()=>{
+     if(!notified&&!otherDialog()){toast("正在同步教务数据…");notified=true;}
+   };
    const openResult = value => {
-     if(id==="plan"&&(state.syncing||state.gradeSyncing||state.loginPending)){
-       toast("正在同步教务数据…");
+     if(!current())return;
+     if(otherDialog()||syncing()){
+       if(syncing())indicateSync();
        const resume=()=>{
-         if(epoch!==state.dataEpoch||kind!==id||state.view!=="grades"||document.querySelector(".dialog-backdrop:not(.hidden)"))return;
-         if(state.syncing||state.gradeSyncing||state.loginPending)return setTimeout(resume,150);
+         if(request!==academicRequest)return;
+         if(!current()||state.view!=="grades"){appActions.cancelAcademicWait();return;}
+         if(otherDialog()||syncing())return;
+         waitingObserver?.disconnect();
+         waitingObserver=null;
+         appActions.resumeAcademicWait=null;
          if(academicSync.cached(id)===value)openResult(value);
          else show(id);
        };
-       setTimeout(resume,150);
+       appActions.resumeAcademicWait=resume;
+       if(typeof MutationObserver!=="undefined"){
+         waitingObserver=new MutationObserver(changes=>{
+           if(changes.some(change=>change.target.matches?.(".dialog-backdrop") ||
+             Array.from(change.removedNodes||[]).some(node=>node.matches?.(".dialog-backdrop") ||
+               node.querySelector?.(".dialog-backdrop"))))resume();
+         });
+         waitingObserver.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["class"]});
+       }
+       // One deferred check handles the menu closing in the same frame.
+       setTimeout(()=>{if(appActions.resumeAcademicWait===resume)resume()},150);
        return;
      }
      results=value;planIndex=0;
      show(id==="cet"?(!value.rows.length||cetHistory(value,4).entries.length?"l0":"l1"):"f0");
    };
    const saved=academicSync.cached(id);
-   if(saved)return openResult(saved);
-   toast("正在同步教务数据…");
-   academicSync.sync(id).then(result=>{
-     if(!result || kind!==id || state.view!=="grades" || document.querySelector(".dialog-backdrop:not(.hidden)"))return;
+   if(saved){
+     openResult(saved);
+     if(saved.emptyPending || !saved.updatedAt || Date.now()-saved.updatedAt>15*60*1000)
+       academicSync.query?.(id);
+     return;
+   }
+   indicateSync();
+   academicSync.query(id).then(result=>{
+     if(!result || !current() || state.view!=="grades")return;
      if(result.value)openResult(result.value);
      else toast(result.error||"教务查询失败");
    });
@@ -5883,16 +6211,18 @@ function show(id){
      const body=a.parts.length?'<div class="ux-parts">'+a.parts.map(([name,value])=>'<div><small>'+escapeHtml(name)+'</small><b>'+escapeHtml(value)+'</b></div>').join("")+'</div>':'<p class="ux-note">教务未提供分项成绩</p>';
      return '<details class="ux-attempt" '+(i||!a.parts.length?'':'open')+'><summary><span>'+escapeHtml(a.date||"考试时间未提供")+(a.oral?" · 口试":" · 笔试")+'</span><b>'+score(a)+(a.score==null?"":" 分")+'</b>'+icon("m6 9 6 6 6-6")+'</summary>'+body+'</details>';
    }).join("");
-   display("四六级成绩",tabs(["英语四级","英语六级"],"l",level)+summary+(entries.length?'<h3 class="ux-label">历次成绩 · '+entries.length+' 次</h3><div class="ux-card">'+records+'</div>':emptyPanel("暂无该级别成绩","教务同步后，可在这里查看历次考试记录。")));
+   display("四六级成绩",tabs(["英语四级","英语六级"],"l",level)+(results.emptyPending?'<p class="ux-note">本次未返回记录，暂显示历史成绩</p>':"")+summary+(entries.length?'<h3 class="ux-label">历次成绩 · '+entries.length+' 次</h3><div class="ux-card">'+records+'</div>':emptyPanel("暂无该级别成绩","教务同步后，可在这里查看历次考试记录。")));
  }else if(/^p\d+$/.test(id)&&results){
    planIndex=Number(id.slice(1));show("f0");
  }else if(/^f[0-3]$/.test(id)&&results){
    loadGradeState();
    const labels=["全部","已修","在修","待修"],f=Number(id[1]);
-   const grades=academicSync.isCurrent(state.gradeFetchedAt)?state.grades:[];
+   const verifiedCache=state.gradeError && localStorage.getItem(profileKey) && state.gradeHasSynced;
+   const grades=academicSync.isCurrent(state.gradeFetchedAt)||verifiedCache?state.grades:[];
    const courses=academicSync.isCurrent(state.fetchedAt)&&state.semester===detectDefaultSemester()?state.schoolCourses:[];
    const unavailable=Boolean(state.gradeError||state.error||(!academicSync.isCurrent(state.gradeFetchedAt)&&state.gradeHasSynced!==undefined));
-   const plans=studyPlans(results,grades,courses,{unavailable});
+   const week=state.anchor?academicWeekForDate(new Date(),state.anchor):null;
+   const plans=studyPlans(results,grades,courses,{unavailable:unavailable||state.gradePartial,termCode:state.semester,week});
    labels.push("可选课程","同步后确认");
    const plan=plans[planIndex];
    if(!plan)return display("学习计划","<p>暂无可识别的学习计划</p>");
@@ -5988,18 +6318,8 @@ function initReleaseNotes() {
   // Keep the announcement outside the main page's stacking context.
   document.body.append(sheet);
   const content = sheet.querySelector(".news-body");
-  const buttons = sheet.querySelectorAll(".n-switch button");
-  const lists = content.querySelectorAll(".n-list");
-  function selectSection(index) {
-    buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(i === index)));
-    lists.forEach((list, i) => { list.hidden = i !== index; });
-    content.scrollTop = 0;
-  }
-  buttons.forEach((button, i) => button.addEventListener("click", () => {
-    if (button.getAttribute("aria-pressed") !== "true") selectSection(i);
-  }));
   const show = () => {
-    selectSection(0);
+    content.scrollTop = 0;
     openDialog(sheet);
     window.GDUTSchedule?.markReleaseNotesSeen?.();
   };
@@ -6162,11 +6482,23 @@ function renderAppUpdateProbes() {
   }
 }
 
+// Use these three lines in the 3.1.2 release manifest as well, for older clients.
+function appUpdateSummary(latest) {
+  if (/^v?3\.1\.2$/.test(latest.latestVersionName)) return [
+    "修复升级后好友课表、考试安排丢失及同步异常覆盖本地记录的问题。",
+    "修复课程成绩刷新后消失、分项和四六级记录缺失，以及部分同步失败未提示的问题。",
+    "修复学习计划缺课、修读状态和学分统计异常，减少教务异常时的重复请求。",
+  ];
+  return Array.isArray(latest.notes) && latest.notes.length
+    ? latest.notes.slice(0, 3)
+    : ["请查看该版本的发布说明。"];
+}
+
 function renderAppUpdateDialogState() {
   const latest = appUpdateState.latest;
   const checking = appUpdateState.checking;
   const hasUpdate = Boolean(latest?.ok && latest?.hasUpdate);
-  const currentVer = latest?.currentVersionName || (elements.appUpdatePill?.textContent || "3.1.1").replace(/^v/i, "");
+  const currentVer = latest?.currentVersionName || (elements.appUpdatePill?.textContent || "3.1.2").replace(/^v/i, "");
 
   if (elements.appUpdateVerCurrent) {
     elements.appUpdateVerCurrent.textContent = currentVer.startsWith("v") ? currentVer : `v${currentVer}`;
@@ -6219,9 +6551,9 @@ function renderAppUpdateDialogState() {
   }
   if (elements.appUpdateNotesBox && elements.appUpdateNotesList) {
     if (!checking && hasUpdate) {
-      const notes = Array.isArray(latest.notes) && latest.notes.length
-        ? latest.notes.slice(0, 3)
-        : ["包含最新功能改进与问题修复。"];
+      const notes = appUpdateSummary(latest);
+      const heading=elements.appUpdateNotesBox.querySelector?.("strong");
+      if(heading)heading.textContent=/^v?3\.1\.2$/.test(latest.latestVersionName)?"本次修复":"本次更新";
       elements.appUpdateNotesList.innerHTML = notes.map((line) => `<li>${escapeHtml(line)}</li>`).join("");
       elements.appUpdateNotesBox.classList.remove("hidden");
     } else {
@@ -7361,6 +7693,8 @@ function applyRestoredBackup(parsed) {
 
   if (Array.isArray(d.grades)) {
     state.grades = normalizeGrades(d.grades);
+    state.gradePartial = state.grades.some(g=>g.scoreFromCache||g.unverifiedAttempt);
+    state.gradeCompleteAt = null;
     state.gradeFetchedAt = d.gradeFetchedAt ?? null;
     state.gradeHasSynced = d.grades.length > 0 || Boolean(d.gradeFetchedAt);
   }
@@ -7766,13 +8100,20 @@ function loadPartnerScheduleFromStorage() {
   try {
     const raw = localStorage.getItem(PARTNER_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
+    const term=state.semester || SEMESTER;
+    const original=JSON.parse(raw);
+    const parsed = original?.bySemester?.[term] ?? (original?.bySemester ? null : original);
+
     const hasCourses = Array.isArray(parsed?.courses) && parsed.courses.length > 0;
     const hasExams = Array.isArray(parsed?.exams) && parsed.exams.length > 0;
     if (!parsed || (!hasCourses && !hasExams)) return null;
-    if (parsed.semester && parsed.semester !== (state.semester || SEMESTER)) return null;
+    if (parsed.semester && parsed.semester !== term) return null;
+    if (!parsed.semester && !original.bySemester) {
+      // Bind old untagged records once. A full storage device must not hide the current schedule.
+      try { localStorage.setItem(PARTNER_STORAGE_KEY,partnerUpdate(raw,term,parsed)); } catch {}
+    }
     return {
-      ...parsed,
+      ...parsed,semester:term,
       courses: Array.isArray(parsed.courses) ? parsed.courses : [],
       exams: Array.isArray(parsed.exams) ? parsed.exams : [],
       color: PARTNER_COLORS.includes(parsed.color) ? parsed.color : "rose",
@@ -7780,6 +8121,35 @@ function loadPartnerScheduleFromStorage() {
   } catch {
     return null;
   }
+}
+
+// The account switcher moves this single key atomically with the school profile.
+// Read pre-migration single-friend records without rewriting on startup.
+function partnerTerms(raw,fallback) {
+  if (!raw) return {};
+  try {
+    const data=JSON.parse(raw);
+    if (data?.bySemester && typeof data.bySemester==="object" && !Array.isArray(data.bySemester))
+      return data.bySemester;
+    const term=data?.semester || fallback;
+    if (!term || !(Array.isArray(data?.courses)||Array.isArray(data?.exams))) return null;
+    return {[term]:{...data,semester:term}};
+  } catch {return null;}
+}
+
+function partnerUpdate(raw,term,friend,fallback=term) {
+  const bySemester=partnerTerms(raw,fallback);
+  if (!bySemester || !term) throw Error("好友课表数据异常，已保留原数据");
+  if (friend) bySemester[term]={...friend,semester:term};
+  else delete bySemester[term];
+  return Object.keys(bySemester).length?JSON.stringify({bySemester}):null;
+}
+
+function saveCurrentPartner(friend) {
+  const term=state.semester||SEMESTER;
+  const value=partnerUpdate(localStorage.getItem(PARTNER_STORAGE_KEY),term,friend);
+  commitStorageBatch([[PARTNER_STORAGE_KEY,value]]);
+  state.partnerSchedule=friend?{...friend,semester:term}:null;
 }
 
 function applyPartnerColorTheme(color) {
@@ -8013,9 +8383,8 @@ function initPartnerScheduleFeatures() {
     const raw = elements.partnerCodeInput?.value || "";
     const label = elements.partnerNameInput?.value.trim() || "TA";
     if (!raw.trim() && state.partnerSchedule) {
-      state.partnerSchedule.label = label;
-      state.partnerSchedule.color = partnerDraftColor;
-      safeStorageSet(PARTNER_STORAGE_KEY, JSON.stringify(state.partnerSchedule));
+      try { saveCurrentPartner({...state.partnerSchedule,label,color:partnerDraftColor}); }
+      catch(error){toast(error.message);return;}
       applyPartnerColorTheme(partnerDraftColor);
       if (elements.partnerImportError) elements.partnerImportError.textContent = "";
       closePartnerModal();
@@ -8029,7 +8398,7 @@ function initPartnerScheduleFeatures() {
       if (decoded.semester && decoded.semester !== (state.semester || SEMESTER)) {
         throw new Error("分享码学期为 " + decoded.semester + "，请导入当前学期的分享码");
       }
-      state.partnerSchedule = {
+      saveCurrentPartner({
         semester: decoded.semester,
         label,
         color: partnerDraftColor,
@@ -8037,8 +8406,7 @@ function initPartnerScheduleFeatures() {
         courses: decoded.courses || [],
         exams: decoded.exams || [],
         importedAt: Date.now(),
-      };
-      safeStorageSet(PARTNER_STORAGE_KEY, JSON.stringify(state.partnerSchedule));
+      });
       applyPartnerColorTheme(partnerDraftColor);
       state.partnerMode = "compare";
       if (elements.partnerImportError) elements.partnerImportError.textContent = "";
@@ -8057,12 +8425,9 @@ function initPartnerScheduleFeatures() {
   });
 
   elements.partnerRemoveBtn?.addEventListener("click", () => {
-    state.partnerSchedule = null;
+    try {saveCurrentPartner(null);} catch(error){toast(error.message);return;}
     state.partnerMode = "me";
     state.examPartnerFilter = "all";
-    try {
-      localStorage.removeItem(PARTNER_STORAGE_KEY);
-    } catch {}
     closePartnerModal();
     render();
     renderExams();
@@ -8118,7 +8483,9 @@ function requestCreditAuditViaBridge() {
 }
 
 let auditRun=0;
+let auditJob;
 function resetCreditAudit(){
+  auditJob=null;
   auditRun++;
   state.creditAudit=null;
   localStorage.removeItem(CREDIT_AUDIT_STORAGE_KEY);
@@ -8128,7 +8495,14 @@ function resetCreditAudit(){
   }
   appActions.renderCreditAudit?.();
 }
-async function syncCreditAudit({silent=false}={}) {
+function syncCreditAudit({silent=false}={}) {
+  if(auditJob && auditJob.epoch===state.dataEpoch)return auditJob.promise;
+  const job={epoch:state.dataEpoch};
+  auditJob=job;
+  job.promise=readCreditAudit(silent).finally(()=>{if(auditJob===job)auditJob=null;});
+  return job.promise;
+}
+async function readCreditAudit(silent) {
   const run=++auditRun,epoch=state.dataEpoch;
   if (elements.gradeAuditSyncBtn) {
     elements.gradeAuditSyncBtn.disabled = true;
@@ -8149,6 +8523,7 @@ async function syncCreditAudit({silent=false}={}) {
     if(!silent)toast("培养方案学分进度已更新");
   } catch (err) {
     if(!silent&&run===auditRun&&epoch===state.dataEpoch)toast(err?.message || "读取培养方案失败，请先确认教务登录状态");
+    return false;
   } finally {
     if (run===auditRun && elements.gradeAuditSyncBtn) {
       elements.gradeAuditSyncBtn.disabled = false;

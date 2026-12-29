@@ -300,3 +300,20 @@ test("single-time exam without end time is not immediately ended at start time a
   assert.equal(active.length, 1);
   assert.equal(active[0].kind, "exam-soon");
 });
+
+test("拒绝缺页、失败和损坏的考试响应，保留明确空列表",()=>{
+ for(const bad of [{rows:[],total:3},{data:{rows:[row()],total:2}},{rows:[],success:false},
+    {rows:[null],total:1}])
+   assert.throws(()=>parseExamResponse(JSON.stringify(bad)));
+ assert.deepEqual(parseExamResponse('{"rows":[],"total":"0"}'),[]);
+});
+
+test("考试按原始总数检查缺页，再合并相同安排，保留撞号的不同考试",()=>{
+ const a={id:"same",course:"物理",date:"2026-12-12"};
+ const rows=[a,{...a},{...a,course:"数学"},{...a,id:"same-2",course:"英语"}];
+ const result=parseExamResponse(JSON.stringify({total:4,rows}));
+ assert.equal(result.length,3);
+ assert.equal(new Set(result.map(x=>x.id)).size,3);
+ assert.throws(()=>parseExamResponse(JSON.stringify({total:5,rows})));
+ assert.equal(parseExamResponse(JSON.stringify({rows:[row(),row()]})).length,1);
+});

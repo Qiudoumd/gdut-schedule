@@ -21,7 +21,7 @@ function fixture() {
     state, STORAGE_KEY:"school",EXAM_STORAGE_KEY:"exam",persistedState:()=>({}),persistedExamState:()=>({}),commitStorageBatch:()=>{},syncFocusSchedule:()=>{},archiveSchedule:()=>{}, manualAnchor:()=>null, finishLoading:()=>{},formatSemesterHeading:String,requestConfirmation:async()=>true,appActions:{beforeSemesterChange:async()=>{}}, SEMESTER:"202602", normalizeCourses, getWeekAnchor:()=>null,
     reconcileHiddenSchoolCourses:()=>({present:[],removed:0}),
     mergeExamLists:(a,b)=>a.concat(b), requestExamsViaBridge:async()=>"新考试",
-    consumeExamText:text=>{ state.officialExams=[text]; },
+    scheduleLegacyRecovery:()=>{},loadPartnerScheduleFromStorage:()=>null,consumeExamText:text=>{ state.officialExams=[text]; },
   };
   for(const name of "loadExamState saveExamState renderExams updateScheduleSubTabBadges saveState render setView toast ensureCourseAnchor refreshCourseOccurrences".split(" ")) ctx[name]=()=>{};
   vm.runInNewContext(section("function detachPreviousPartner", "function consumeApiText") +
@@ -91,7 +91,7 @@ test("教务登录联动两项导入，单项失败隔离、离线读取、清�
   const api=create();
   const reply=(i,success)=>bus.dispatchEvent(new CustomEvent("gdut-academic",{detail:{
     requestId:calls[i].id,success,message:"失败",text:JSON.stringify({cols:["课程名称"],rows:[["数学"]]})}}));
-  assert.match(section("async function login()", "function openSyncUpdateDialog"),/academicSync\.importAll\(\)/);
+  assert.match(section("function beginLoginSync", "function openSyncUpdateDialog"),/academicSync\.importAll\(false,core\)/);
   api.importAll();
   const c=api.sync("cet"),p=api.sync("plan");
   await new Promise(r=>setImmediate(r));
@@ -216,7 +216,7 @@ test("正式学业菜单支持历次分项、多计划切换、历史周与逐�
   const node=()=>({dataset:{},firstChild:{replaceChildren(){this.innerHTML=""}},setAttribute(){},classList:{contains:()=>false}});
   let card,modal;
   const label=node(),appActions={};
-  const document={body:{append:m=>modal=m},createElement:node,querySelector:s=>s==="#grade-menu"?{append:c=>card=c}:label};
+  const document={body:{append:m=>modal=m},createElement:node,querySelector:s=>s==="#grade-menu"?{append:c=>card=c}:s.startsWith(".dialog-backdrop")?null:label};
   const data={
     cet:{cols:["考试名称","考试时间","总分","听力"],rows:[["英语四级","2024-12","551","184"],["英语四级","2025-06","522","160"],["英语六级","2026-06","485","157"]]},
     plan:{cols:["培养计划","课程名称","学分","修读状态"],rows:[["主修","数学","4","已修"],["辅修","<课程>","2","在修"]]}
@@ -257,6 +257,29 @@ test("正式学业菜单支持历次分项、多计划切换、历史周与逐�
   assert.match(modal.firstChild.innerHTML,/待修 · 1 门/);
   ctx.state.semester="202602";
   assert.match(click("plan"),/在修 · 1 门/);
+  ctx.state.grades=[{course:"数学",credit:4,score:"88",termCode:"202602"}];
+  appActions.refreshAcademicResults("plan");
+  assert.match(modal.firstChild.innerHTML,/已修 · 1 门/);
+  appActions.resetAcademicDialog();
+  const messages=[];
+  let changed,blocked=true,disconnected=false;
+  ctx.toast=m=>messages.push(m);
+  ctx.MutationObserver=class {
+    constructor(fn){changed=fn}
+    observe(){}
+    disconnect(){disconnected=true}
+  };
+  document.querySelectorAll=()=>[];
+  document.querySelector=()=>blocked?{}:null;
+  assert.equal(click("cet"),"");
+  assert.deepEqual(messages,[]);
+  const once=resume;once();assert.equal(resume,once);
+  blocked=false;changed([{target:{matches:()=>true}}]);
+  assert.match(modal.firstChild.innerHTML,/551/);
+  assert.equal(disconnected,true);
+  appActions.resetAcademicDialog();
+  blocked=true;click("plan");appActions.cancelAcademicWait();
+  blocked=false;changed([{target:{matches:()=>true}}]);assert.equal(modal.firstChild.innerHTML,"");
 });
 
 test("无计划标记按编号匹配，缺编号仅接受唯一同名同学分，避免跨专业误算",()=>{
@@ -302,7 +325,7 @@ test("跨月恢复时学期与开学基准日一起更新",()=>{
  }
 });
 
-test("培养方案同步乱序返回、切换账户和静默失败不会污染学分",async()=>{
+test("培养方案并发同步合并，切换账户和静默失败不会污染学分",async()=>{
  const requests=[],state={dataEpoch:1},saved=[];
  const ctx={state,elements:{gradeAuditSyncBtn:{}},appActions:{},localStorage:{removeItem(){}},CREDIT_AUDIT_STORAGE_KEY:"audit",
    safeStorageSet:(k,v)=>saved.push(v),parseCreditAuditResponse:JSON.parse,
@@ -310,12 +333,12 @@ test("培养方案同步乱序返回、切换账户和静默失败不会污染�
  const api=vm.runInNewContext(section("let auditRun=0;","function initPhase4Features()")+"\n({syncCreditAudit,resetCreditAudit})",ctx);
  const sync=()=>api.syncCreditAudit({silent:true});
  const a=sync(),b=sync();
- requests[1]('{"totalReq":150}');await b;
- requests[0]('{"totalReq":180}');await a;
+ assert.equal(a,b);assert.equal(requests.length,1);
+ requests[0]('{"totalReq":150}');await Promise.all([a,b]);
  assert.equal(state.creditAudit.totalReq,150);
- const failed=sync();requests[2]("login");await failed;
+ const failed=sync();requests[1]("login");await failed;
  assert.equal(state.creditAudit.totalReq,150);
- const old=sync();api.resetCreditAudit();requests[3]('{"totalReq":163}');await old;
+ const old=sync();api.resetCreditAudit();requests[2]('{"totalReq":163}');await old;
  assert.equal(state.creditAudit,null);assert.equal(saved.length,1);
  assert.equal(ctx.elements.gradeAuditSyncBtn.disabled,false);
 });
@@ -495,12 +518,14 @@ test("检查更新：仅允许有效新版本线路，点选优先于自动推�
   state.downloading=false;state.latest.hasUpdate=false;click("ghfast");assert.match(messages.pop(),/暂无新版本/);
 });
 
-test("新版公告切换分类不关闭，重新打开回到新增功能，已读后不再自动弹出",()=>{
-  const buttons=[0,1,2].map(()=>({
-    addEventListener(_,fn){this.click=fn},setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]}
-  }));
-  const lists=[{},{},{}],content={querySelectorAll:()=>lists},bell={};
-  const sheet={querySelector:()=>content,querySelectorAll:()=>buttons,addEventListener(_,fn){this.click=fn}};
+test("3.1.2 单页六项修复，重新打开回到顶部，已读后不再自动弹出",()=>{
+  const html=readFileSync(new URL("../app/index.html",import.meta.url),"utf8");
+  const dialog=html.slice(html.indexOf('id="release-sheet"'),html.indexOf('id="read-news"'));
+  assert.equal(dialog.match(/class="n-item"/g).length,6);
+  assert.doesNotMatch(dialog,/n-switch|新增功能/);
+  assert.match(dialog,/本次修复/);
+  const content={},bell={};
+  const sheet={querySelector:()=>content,addEventListener(_,fn){this.click=fn}};
   let seen=false,opens=0,closes=0;
   const ctx={document:{body:{append(){}},getElementById:id=>id==="news-bell"?bell:sheet,querySelector:()=>null},
     window:{GDUTSchedule:{shouldShowReleaseNotes:()=>!seen,markReleaseNotesSeen:()=>{seen=true}},setTimeout:fn=>fn()},
@@ -508,19 +533,464 @@ test("新版公告切换分类不关闭，重新打开回到新增功能，已�
   vm.runInNewContext(section("function initReleaseNotes()", "initMinePhase1Features();"),ctx);
   ctx.initReleaseNotes();
   assert.equal(opens,1);
-  for(const i of [1,2,0,2]){
-    content.scrollTop=100;
-    buttons[i].click();
-    sheet.click({target:{closest:sel=>sel==="button"}});
-    assert.deepEqual(lists.map(x=>x.hidden),lists.map((_,j)=>i!==j));
-    assert.equal(content.scrollTop,0);
-    assert.equal(closes,0);
-  }
+  content.scrollTop=100;
   sheet.click({target:{closest:sel=>sel.includes("#read-news")}});
   assert.equal(closes,1);
   ctx.initReleaseNotes();
   assert.equal(opens,1);
   bell.onclick();
   assert.equal(opens,2);
-  assert.equal(lists[0].hidden,false);
+  assert.equal(content.scrollTop,0);
+});
+test("检查更新仅为 3.1.2 显示三条修复，其他版本沿用远端说明",()=>{
+ const summary=vm.runInNewContext(section("function appUpdateSummary","function renderAppUpdateDialogState")+"\nappUpdateSummary");
+ const notes=summary({latestVersionName:"3.1.2",notes:["旧说明"]});
+ assert.equal(notes.length,3);
+ for(const text of ["好友课表","考试安排","四六级","课程成绩","学分","修读状态"])assert.ok(notes.join("").includes(text));
+ assert.equal(summary({latestVersionName:"3.1.3",notes:["新说明"]})[0],"新说明");
+});
+
+import {normalizeExams,normalizeCustomExams} from "../app/src/exams.js";
+function upgradeFixture(){
+ const key="gdut-school-cache-v1-unverified", ownerKey="gdut-school-owner-v1";
+ const friend={semester:"202601",courses:[{name:"数学"}],exams:[{course:"英语"}]};
+ const exams={officialExams:[{course:"物理",date:"2026-12-30"}],customExams:[{course:"自定义",date:"2026-12-31"}]};
+ const archive={friend:JSON.stringify(friend),exams:JSON.stringify(exams),courses:JSON.stringify({semester:"202601"}),grades:"keep"};
+ const store=new Map([[key,JSON.stringify(archive)],[ownerKey,"A"]]);
+ const noop=()=>{},state={dataEpoch:1,semester:"202601",officialExams:[],customExams:[]};
+ const ctx={state,localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
+  GRADE_STORAGE_KEY:"grades",PARTNER_STORAGE_KEY:"friend",EXAM_STORAGE_KEY:"exams",STORAGE_KEY:"courses",EXAM_STORAGE_VERSION:2,PARTNER_COLORS:["rose"],
+  normalizeExams,normalizeCustomExams,requestConfirmation:async()=>true,formatSemesterHeading:String,loadExamState:noop,
+  applyPartnerColorTheme:noop,syncFocusSchedule:noop,render:noop,renderExams:noop,toast:noop};
+ const restore=vm.runInNewContext(section("function commitStorageBatch","function applyRestoredBackup")+
+  section("function persistedExamState","function saveExamState")+
+  section("function loadPartnerScheduleFromStorage","function applyPartnerColorTheme")+
+  section("const profileKey=","let recoveryTimer")+"\nrestoreLegacySchedules",ctx);
+ return {store,key,state,ctx,restore,ownerKey};
+}
+test("3.1.1 隔离区恢复好友课表、好友考试和本人考试，保留其他归档且不重复恢复",async()=>{
+ const {store,key,state,restore}=upgradeFixture();await restore();
+ assert.equal(state.partnerMode,"compare");assert.equal(state.partnerSchedule.courses[0].name,"数学");
+ assert.equal(state.partnerSchedule.exams[0].course,"英语");
+ const e=JSON.parse(store.get("exams"));assert.equal(e.officialExams[0].course,"物理");assert.equal(e.customExams[0].course,"自定义");
+ assert.equal(JSON.parse(store.get(key)).grades,"keep");
+ store.delete("friend");await restore();assert.equal(store.has("friend"),false);
+});
+test("取消、跨学期、确认时换号均不导入，确认后也不覆盖新好友和最新考试",async()=>{
+ for(const mode of ["cancel","term","account","existing"]){
+   const {store,key,state,ctx,restore,ownerKey}=upgradeFixture(),before=store.get(key);
+   if(mode==="term")state.semester="202602";
+   if(mode==="existing"){store.set("friend","new");state.officialExams=[{course:"新考试"}];}
+   ctx.requestConfirmation=async()=>{if(mode==="account")store.set(ownerKey,"B");return mode!=="cancel"};
+   await restore();
+   if(mode==="existing"){
+     assert.equal(store.get("friend"),"new");assert.equal(JSON.parse(store.get("exams")).officialExams[0].course,"新考试");
+   }else{assert.equal(store.get(key),before);assert.equal(store.has("friend"),false);assert.equal(store.has("exams"),false)}
+ }
+});
+test("首登串行与并行导入：单项超时单独补拉，查询复用重试结果，身份核实表无需重查",async()=>{
+ for(const serial of [true,false])for(const seeded of [true,false]){
+  const store=new Map(),calls=[],bus=new EventTarget(),plan={owner:"A",cols:["课程名称"],rows:[["数学"]]};
+  const ctx={mergeAcademicRows,window:bus,state:{dataEpoch:1},setTimeout:(f,t)=>setTimeout(f,t===30000?20:1),clearTimeout,
+   localStorage:{getItem:k=>store.get(k),removeItem:k=>store.delete(k)},safeStorageSet:(k,v)=>store.set(k,v)};
+  bus.GDUTSchedule={serialAcademicReads:()=>serial,openAcademic:(kind,requestId)=>{
+    calls.push(kind);
+    if(kind==="cet"&&calls.filter(k=>k==="cet").length===1)return;
+    const data=kind==="plan"?plan:{owner:"A",cols:["考试名称","考试时间","总分"],rows:[["英语四级","2025年6月","498"]]};
+    queueMicrotask(()=>bus.dispatchEvent(new CustomEvent("gdut-academic",{detail:{requestId,success:true,text:JSON.stringify(data)}})));
+  }};
+  const api=vm.runInNewContext(section("function createAcademicSync()", "const academicSync = createAcademicSync();")+"\ncreateAcademicSync()",ctx);
+  api.reset(true,"A",true);api.seed(seeded?{plan}:{});
+  const task=api.importAll(),result=await api.query("cet");await task;
+  assert.equal(result.value.rows[0][2],"498");assert.equal(api.cached("plan").rows[0][0],"数学");
+  assert.equal(calls.filter(k=>k==="plan").length,seeded?0:1);assert.equal(calls.filter(k=>k==="cet").length,2);
+ }
+});
+
+test("旧学期好友不阻塞恢复，更名、删除只影响当前学期",async()=>{
+ const {state,store,ctx,restore}=upgradeFixture();
+ const last={semester:"202502",label:"旧",courses:[{name:"旧课"}]};
+ store.set("friend",JSON.stringify(last));
+ await restore();
+ assert.equal(state.partnerSchedule.courses[0].name,"数学");
+ ctx.saveCurrentPartner({...state.partnerSchedule,label:"新"});
+ assert.equal(ctx.loadPartnerScheduleFromStorage().label,"新");
+ ctx.saveCurrentPartner(null);
+ assert.equal(ctx.loadPartnerScheduleFromStorage(),null);
+ state.semester="202502";
+ assert.equal(ctx.loadPartnerScheduleFromStorage().label,"旧");
+});
+
+test("部分恢复逐项补齐两类考试，冲突保留新安排，旧冲突记录留档",async()=>{
+ const {state,store,key,restore}=upgradeFixture();
+ const archive=JSON.parse(store.get(key)),e=JSON.parse(archive.exams);
+ e.officialExams.push({id:"A",course:"已有",date:"2026-12-30",location:"旧地点"});
+ archive.exams=JSON.stringify(e);store.set(key,JSON.stringify(archive));
+ state.officialExams=[{id:"A",course:"已有",date:"2026-12-30",location:"新地点"}];
+ state.customExams=[{id:"B",course:"个人",date:"2026-12-29"}];
+ await restore();
+ const saved=JSON.parse(store.get("exams"));
+ assert.equal(saved.officialExams.length,2);assert.equal(saved.customExams.length,2);
+ assert.equal(saved.officialExams[0].location,"新地点");
+ assert.equal(JSON.parse(JSON.parse(store.get(key)).exams).officialExams[0].location,"旧地点");
+});
+
+test("多账号只确认未归属旧档，不读取其他账号档案，不允许二次认领",async()=>{
+ const {ctx,store,key,restore,ownerKey}=upgradeFixture();
+ const other="gdut-school-cache-v1-B";
+ ctx.localStorage[other]="other";store.set(other,"unchanged");
+ let asks=0;ctx.requestConfirmation=async()=>{asks++;return true};
+ await restore();assert.equal(asks,1);assert.equal(store.get(other),"unchanged");
+ const archive=JSON.parse(store.get(key));assert.equal(archive.claimedBy,"A");
+ archive.friend=store.get("friend");store.set(key,JSON.stringify(archive));store.delete("friend");
+ store.set(ownerKey,"B");await restore();assert.equal(asks,1);assert.equal(store.has("friend"),false);
+});
+
+test("好友恢复确认期间写入其他学期、写入失败均不破坏归档",async()=>{
+ for(const race of [true,false]){
+  const {ctx,store,key,restore}=upgradeFixture(),before=store.get(key);
+  if(race)ctx.requestConfirmation=async()=>{store.set("friend","new");return true};
+  else ctx.localStorage.setItem=(k,v)=>{if(k==="exams")throw Error("full");store.set(k,v)};
+  if(race)await restore();else await assert.rejects(restore);
+  assert.equal(store.get(key),before);assert.equal(store.get("friend"),race?"new":undefined);
+ }
+});
+
+test("旧档已有明确账号时拒绝其他账号认领，不展示确认框",async()=>{
+ for(const k of ["grades","gdut-academic-v1-cet","gdut-academic-v1-plan"]){
+  const {ctx,store,key,restore}=upgradeFixture(),archive=JSON.parse(store.get(key));
+  archive[k]=JSON.stringify({owner:"B"});store.set(key,JSON.stringify(archive));
+  ctx.requestConfirmation=()=>assert.fail("不应要求认领他人数据");
+  await restore();assert.equal(store.has("friend"),false);
+ }
+});
+
+test("无学期的单好友旧缓存只绑定首次加载的学期",()=>{
+ const {ctx,store,state}=upgradeFixture();
+ store.set("friend",JSON.stringify({courses:[{name:"旧课程"}]}));
+ assert.equal(ctx.loadPartnerScheduleFromStorage().semester,"202601");
+ state.semester="202602";assert.equal(ctx.loadPartnerScheduleFromStorage(),null);
+ ctx.saveCurrentPartner({exams:[{course:"新学期考试"}]});
+ state.semester="202601";assert.equal(ctx.loadPartnerScheduleFromStorage().courses[0].name,"旧课程");
+});
+
+test("四六级八位日期、跨字段修正与缺日期学期回退",()=>{
+ const prior={owner:"A",cols:["考试名称","考试日期","总分"],rows:[["英语四级","20250615","500"],["英语六级","20241201","450"]]};
+ const fresh={owner:"A",cols:["考级课程","考试时间","总成绩","学年学期"],rows:[["英语四级","2025-06","510",""],["英语四级","","520","2026春季"]]};
+ const t=mergeAcademicRows("cet",prior,fresh),four=cetHistory(t,4);
+ assert.equal(four.entries.length,2);assert.equal(four.latest.score,520);
+ assert.equal(four.entries[1].score,510);assert.equal(cetHistory(t,6).best.score,450);
+});
+test("未通过与过期课表不计在修，下一学期重修可重新在修",()=>{
+ const t={cols:["计划类型","培养计划","课程编号","课程名称","学分","修读状态"],rows:[["主修","A","C","课程","3",""]]};
+ const course={courseCode:"C",week:8},grade={courseCode:"C",score:"50",termCode:"202601",credit:3};
+ const run=(g,termCode,week)=>studyPlans(t,g,[course],{termCode,week})[0];
+ assert.equal(run([grade],"202601",6).current,0);
+ assert.equal(run([grade],"202602",6).current,3);
+ assert.equal(run([],"202601",9).current,0);
+ t.rows[0][5]="未通过";assert.equal(run([{...grade,score:"95"}],"202601",7).done,0);
+});
+test("同名方案按计划编号分开，同一课号的不同学期不吞行也不重复授分",()=>{
+ const t={cols:["计划类型","培养计划","课程编号","课程名称","学分","开课学期","计划编号"],rows:[
+ ["主修","A","C","课程","3","1","a"],["主修","A","C","课程","3","2","a"],["主修","A","C","课程","3","1","b"]]};
+ const plans=studyPlans(t,[{courseCode:"C",credit:3,score:"80"}]);
+ assert.equal(plans.length,2);assert.equal(plans[0].total,6);assert.equal(plans[0].done,0);
+});
+
+test("四六级一次空响应标记历史，下一次完整结果更正分数，连续确认空才清空",async()=>{
+ const store=new Map(),bus=new EventTarget(),ctx={mergeAcademicRows,window:bus,state:{dataEpoch:1},setTimeout,clearTimeout,
+ localStorage:{getItem:k=>store.get(k),removeItem:k=>store.delete(k)},safeStorageSet:(k,v)=>store.set(k,v)};
+ let rows=[["英语四级","20250615","501"]];
+ bus.GDUTSchedule={openAcademic:(kind,requestId)=>queueMicrotask(()=>bus.dispatchEvent(new CustomEvent("gdut-academic",{detail:{requestId,success:true,text:JSON.stringify({owner:"A",cols:["考试名称","考试时间","总分"],rows,confirmed:true})}})))};
+ const api=vm.runInNewContext(section("function createAcademicSync()", "const academicSync = createAcademicSync();")+"\ncreateAcademicSync()",ctx);
+ await api.sync("cet");rows=[];await api.sync("cet");
+ assert.equal(api.cached("cet").emptyPending,true);assert.equal(api.cached("cet").rows.length,1);
+ rows=[["英语四级","2025-06","507"]];await api.sync("cet");
+ assert.equal(cetHistory(api.cached("cet"),4).best.score,507);
+ rows=[];await api.sync("cet");await api.sync("cet");
+ assert.equal(api.cached("cet").rows.length,0);
+});
+
+test("学习计划先出现表头，轮询等待真实课程后才完成",()=>{
+ const {context:c,doc,read}=schoolReader();
+ c.location.pathname="/xsjxjhxx!xsjxjhList.action";
+ c.document=doc([{jhlxmc:"培养方案",sydx:"信息工程",jxjhdm:"1"}]);
+ const frame={remove(){}};
+ c.document.createElement=()=>frame;
+ read("plan");
+ const header={kcmc:"课程名称",kcbh:"课程编号",xf:"学分",xdfsmc:"修读方式"};
+ const w=frame.contentWindow={location:{pathname:"/xsjxjhxx!jxjhKc.action"},document:doc([header])};
+ assert.equal(read("plan"),undefined);
+ assert.equal(c.__gdutRead.index,0);
+ w.document=doc([header,{kcmc:"信号",kcbh:"X",xf:"3",xdfsmc:"必修"}]);
+ const table=JSON.parse(read("plan"));
+ assert.deepEqual(table.rows.map(r=>r[3]),["信号"]);
+ assert.equal(studyPlans(table,[{courseCode:"X",credit:3,score:"83"}])[0].done,3);
+});
+test("旧版只有表头的缓存触发重新导入，混合缓存保留真实课",()=>{
+ const key="gdut-academic-v1-plan",store=new Map();
+ const ctx={mergeAcademicRows,state:{dataEpoch:1},window:{},setTimeout,clearTimeout,
+   localStorage:{getItem:k=>store.get(k),removeItem:k=>store.delete(k)},safeStorageSet:(k,v)=>store.set(k,v)};
+ const api=vm.runInNewContext(section("function createAcademicSync()", "const academicSync = createAcademicSync();")+"\ncreateAcademicSync()",ctx);
+ const cols=["课程名称","学分","课程性质"],rows=[["课程 名称","学分","修读方式"]];
+ store.set(key,JSON.stringify({cols,rows}));
+ assert.equal(api.cached("plan"),null);
+ assert.equal(store.has(key),false);
+ rows.push(["英语","2","必修"]);
+ store.set(key,JSON.stringify({cols,rows}));
+ assert.deepEqual(JSON.parse(JSON.stringify(api.cached("plan").rows)),[rows[1]]);
+ assert.deepEqual(JSON.parse(store.get(key)).rows,[rows[1]]);
+ assert.equal(studyPlans({cols,rows})[0].items.length,1);
+});
+
+function planPages(pages,total,engine="jq"){
+ const {context:c,doc,read}=schoolReader();
+ c.location.pathname="/xsjxjhxx!xsjxjhList.action";
+ c.document=doc([{jhlxmc:"培养方案",sydx:"信息工程",jxjhdm:"1"}]);
+ const frame={remove(){}};
+ c.document.createElement=()=>frame;
+ read("plan");
+ const grid={grid:{},p:{lastpage:pages.length,records:total,colModel:[{name:"kcmc"}]}};
+ const w=frame.contentWindow={location:{pathname:"/xsjxjhxx!jxjhKc.action"}};
+ for(const [i,ids] of pages.entries()){
+   const rows=ids.map(kcbh=>({kcbh,kcmc:"课程"+kcbh,xf:3}));
+   const d=doc(rows);
+   grid.p.page=i+1;
+   w.document={...d,querySelectorAll:s=>s==="table"?[engine==="jq"?grid:{}]:d.querySelectorAll(s)};
+   w.jQuery=()=>({trigger(){},datagrid:method=>method==="options"?
+     {columns:[[{field:"kcmc"}]],pageNumber:i+1,pagination:true,pageSize:2}:{total,rows}});
+   w.jQuery.data=()=>true;
+   const result=read("plan");
+   if(result!==undefined)return result;
+ }
+}
+for(const engine of ["jq","easy"])test(engine+" 课程分页缺行或跨页重复时拒绝确认，完整列表才可写缓存",()=>{
+ assert.equal(planPages([["A"],["C"]],3,engine),"incomplete");
+ assert.equal(planPages([["A","B"],["B","C"]],4,engine),"incomplete");
+ assert.equal(JSON.parse(planPages([["A","B"],["C"]],3,engine)).rows.length,3);
+});
+const planCols=["计划类型","培养计划","课程编号","课程名称","学分","开课学期"];
+const physics=["培养方案","信息工程","A","物理","3","1"];
+const physicsGrade={courseCode:"A",course:"物理",score:"80",credit:3,termCode:"202601"};
+const physicsPlan=(g,rows=[physics],courses=[])=>studyPlans({cols:planCols,rows},g,courses,{termCode:"202601"})[0];
+test("同一课程多建议学期只计一次，保留两个建议学期",()=>{
+ const rows=[physics,[...physics.slice(0,4),"3.0","2"]];
+ const p=physicsPlan([physicsGrade],rows);
+ assert.equal(p.done,3);assert.equal(p.total,3);assert.equal(p.items[0].term,"1、2");
+ assert.equal(physicsPlan([],rows,[{courseCode:"A"}]).current,3);
+});
+test("同号异名或学分冲突不认定为已修",()=>{
+ for(const change of [{course:"英语",credit:1},{course:"英语"},{credit:1}])
+   assert.equal(physicsPlan([{...physicsGrade,...change}]).done,0);
+ assert.equal(physicsPlan([physicsGrade]).done,3);
+});
+test("本学期失效成绩不能阻止在修，有效未通过仍停止在修",()=>{
+ for(const effective of ["0","false","否","1"]){
+   const p=physicsPlan([{...physicsGrade,effective,score:"51"}],[physics],[{courseCode:"A"}]);
+   assert.equal(p.current,effective==="1"?0:3);
+ }
+});
+
+test("学习计划缺页失败和未确认的部分结果均保留完整缓存，重启后仍能读取",async()=>{
+ const store=new Map(),bus=new EventTarget();
+ const ctx={mergeAcademicRows,state:{dataEpoch:1},window:bus,setTimeout,clearTimeout,
+   localStorage:{getItem:k=>store.get(k),removeItem:k=>store.delete(k)},safeStorageSet:(k,v)=>store.set(k,v)};
+ const create=vm.runInNewContext(section("function createAcademicSync()", "const academicSync = createAcademicSync();")+"\ncreateAcademicSync",ctx);
+ const api=create();
+ let id;
+ bus.GDUTSchedule={openAcademic:(_,requestId)=>{id=requestId}};
+ const send=async(success,confirmed,rows)=>{
+   const pending=api.sync("plan");
+   bus.dispatchEvent(new CustomEvent("gdut-academic",{detail:{requestId:id,success,message:"incomplete",
+     text:JSON.stringify({cols:planCols,rows,confirmed})}}));
+   return pending;
+ };
+ const rows=[physics,["培养方案","信息工程","B","数学","4","2"]];
+ assert.equal((await send(true,true,rows)).value.rows.length,2);
+ for(const success of [false,true]){
+   assert.equal((await send(success,false,[physics])).value,null);
+   assert.equal(api.cached("plan").rows.length,2);
+   assert.equal(create().cached("plan").rows.length,2);
+ }
+});
+test("不同培养模块同号不能合并或重复授分",()=>{
+ const t={cols:[...planCols,"模块方向"],rows:[[...physics,"方向一"],[...physics,"方向二"]]};
+ const [plan]=studyPlans(t,[physicsGrade]);
+ assert.equal(plan.items.length,2);assert.equal(plan.done,0);
+});
+
+test("四六级声明三条但两页只有两条时保留原三次记录和550最高分",async()=>{
+ const {context:c,doc,read}=schoolReader();
+ c.location.pathname="/xskjcjxx!kjcjList.action";
+ const grid={grid:{},p:{page:1,lastpage:2,records:3,colModel:[{name:"kjkcmc"}]}};
+ c.jQuery=()=>({trigger(){}});
+ const page=(n,rows)=>{
+   grid.p.page=n;
+   const d=doc(rows.map(([kssj,zcj])=>({kjkcmc:"英语四级",kssj,zcj})));
+   c.document={...d,querySelectorAll:s=>s==="table"?[grid]:d.querySelectorAll(s)};
+   return read("cet");
+ };
+ const rows=[["2025-06","480"],["2025-12","550"],["2026-06","490"]];
+ const window=new EventTarget(),store=new Map();
+ const ctx={window,mergeAcademicRows,state:{dataEpoch:1},setTimeout,clearTimeout,
+   localStorage:{getItem:k=>store.get(k),removeItem:k=>store.delete(k)},safeStorageSet:(k,v)=>store.set(k,v)};
+ const api=vm.runInNewContext(section("function createAcademicSync()", "const academicSync = createAcademicSync();")+"\ncreateAcademicSync()",ctx);
+ let id;
+ window.GDUTSchedule={openAcademic:(_,requestId)=>{id=requestId}};
+ async function send(text){
+   const result=api.sync("cet");
+   window.dispatchEvent(new CustomEvent("gdut-academic",{detail:{requestId:id,success:text!=="incomplete",text,message:"incomplete"}}));
+   await result;
+ }
+ await send(JSON.stringify({owner:"A",cols:["考级课程","考试时间","总成绩"],confirmed:true,rows:rows.map(r=>["英语四级",...r])}));
+ assert.equal(page(1,[rows[0]]),undefined);
+ const partial=page(2,[rows[2]]);
+ await send(partial==="incomplete"?partial:JSON.stringify({...JSON.parse(partial),owner:"A"}));
+ assert.equal(api.cached("cet").rows.length,3);
+ assert.equal(cetHistory(api.cached("cet"),4).best.score,550);
+ assert.equal(partial,"incomplete");
+});
+test("同学期空考试响应保护原安排，手动确认后才清除官方记录",async()=>{
+ const state={dataEpoch:1,semester:"202601",officialExams:["物理"],customExams:["自定义"]};
+ let saves=0,asks=0,accept=false;
+ const ctx={state,SEMESTER:state.semester,requestExamsViaBridge:async()=>'{"total":0,"rows":[]}',
+   requestConfirmation:async()=>{asks++;return accept},parseExamResponse:()=>[],mergeExamLists:(a,b)=>a.concat(b),
+   saveExamState:()=>saves++,syncFocusSchedule(){},renderAccount(){},render(){},renderExams(){}};
+ vm.runInNewContext(section("function consumeExamText","async function syncExams"),ctx);
+ await assert.rejects(ctx.fetchExamsFromWebView(null,true),/保留/);
+ assert.equal(asks,0);assert.equal(saves,0);
+ await assert.rejects(ctx.fetchExamsFromWebView(null,false),/保留/);
+ assert.equal(state.officialExams[0],"物理");assert.equal(saves,0);
+ accept=true;await ctx.fetchExamsFromWebView(null,false);
+ assert.equal(state.officialExams.length,0);assert.equal(state.exams[0],"自定义");assert.equal(saves,1);
+ await ctx.fetchExamsFromWebView(null,true);assert.equal(asks,2);
+});
+
+test("四六级空记录可确认，跨页重复拒绝，其他考级参与校验但不展示",()=>{
+ function run(pages,total){
+   const {context:c,doc,read}=schoolReader();
+   c.location.pathname="/xskjcjxx!kjcjList.action";
+   const grid={grid:{},p:{lastpage:total?pages.length:0,records:total,_index:{},colModel:[{name:"kjkcmc"}]}};
+   c.jQuery=()=>({trigger(){}});
+   for(const [i,items] of pages.entries()){
+     grid.p.page=i+1;
+     const d=doc(items.map(kssj=>({kjkcmc:kssj==="other"?"计算机二级":"英语四级",kssj,zcj:"490"})));
+     c.document={...d,body:{innerText:"共 0 条"},querySelectorAll:s=>s==="table"?[grid]:d.querySelectorAll(s)};
+     const result=read("cet");if(result!==undefined)return result;
+   }
+ }
+ assert.equal(JSON.parse(run([[]],0)).rows.length,0);
+ assert.equal(run([["2025-06","2025-12"],["2025-12","2026-06"]],4),"incomplete");
+ assert.equal(JSON.parse(run([["other","2025-12"],["2026-06"]],3)).rows.length,2);
+});
+test("考试空列表确认期间切换账号，不写入新账号",async()=>{
+ const state={dataEpoch:1,semester:"202601",officialExams:["旧账号"]};
+ const ctx={state,SEMESTER:state.semester,requestExamsViaBridge:async()=>'{"total":0,"rows":[]}',
+   requestConfirmation:async()=>{state.dataEpoch++;state.officialExams=["新账号"];return true},
+   parseExamResponse:()=>[],consumeExamText:()=>assert.fail("不应覆盖")};
+ vm.runInNewContext(section("async function fetchExamsFromWebView","async function syncExams"),ctx);
+ await ctx.fetchExamsFromWebView();
+ assert.deepEqual(state.officialExams,["新账号"]);
+});
+
+test("学校限制页不继续读表，404和禁止访问不触发自动重试",async()=>{
+ const {context:c,doc,read}=schoolReader();
+ c.location.pathname="/xsjxjhxx!xsjxjhList.action";c.document=doc([]);
+ c.document.body.innerText="因您多次访问不存在页面，现禁止访问系统5分钟 直到：2026-12-29 20:45:49";
+ assert.match(read("plan"),/^paused:.*20:45:49/);
+ assert.equal(c.__gdutRead,undefined);
+ const window=new EventTarget(),calls=[];
+ const ctx={window,mergeAcademicRows,state:{dataEpoch:1},setTimeout,clearTimeout,
+ localStorage:{getItem:()=>null,removeItem(){}},safeStorageSet(){}};
+ window.GDUTSchedule={openAcademic:(kind,requestId)=>{
+   calls.push(kind);
+   queueMicrotask(()=>window.dispatchEvent(new CustomEvent("gdut-academic",{detail:{requestId,success:false,message:kind==="cet"?"教务页面不可用（HTTP 404）":"教务访问暂受限"}})));
+ }};
+ const api=vm.runInNewContext(section("function createAcademicSync()", "const academicSync = createAcademicSync();")+"\ncreateAcademicSync()",ctx);
+ await api.importAll();
+ assert.deepEqual(calls,["cet","plan"]);
+});
+
+test("单次登录分阶段完成全部同步，访问限制或换号后不再发出后续请求",async()=>{
+ for(const mode of ["normal","pause","switch","retry","local404"]){
+   let ready,blocked=false;
+   const calls=[],window=new EventTarget(),state={semester:"202601",dataEpoch:1,officialExams:[]};
+   const ctx={state,window,SEMESTER:state.semester,mergeAcademicRows,queueMicrotask,clearTimeout,
+     setTimeout:(fn,ms)=>setTimeout(fn,ms===3500?1:ms),
+     localStorage:{getItem:()=>null,removeItem(){}},safeStorageSet(){},appActions:{},
+     fetchFromWebView:()=>{calls.push("schedule");return new Promise(r=>ready=r)},
+     requestExamsViaBridge:async()=>{calls.push("exams");return "ok"},
+     consumeExamText:()=>{},fetchGradesFromWebView:async()=>{calls.push("grades")},
+     syncCreditAudit:async()=>calls.push("audit"),renderGrades(){},renderExams(){},loadExamState(){},examDiffKey(){}};
+   window.GDUTSchedule={schoolSyncWarning:()=>blocked?"教务访问暂受限":null,openAcademic:(kind,requestId)=>{
+     calls.push(kind);
+     const fail=mode==="local404"&&kind==="plan"||mode==="retry"&&kind==="plan"&&calls.filter(k=>k==="plan").length===1;
+     const table=kind==="plan"?{cols:["课程名称"],rows:[["数学"]]}:{cols:["考级课程","考试时间","总成绩"],rows:[["英语四级","2026-06","520"]]};
+     queueMicrotask(()=>window.dispatchEvent(new CustomEvent("gdut-academic",{detail:{requestId,success:!fail,message:mode==="local404"?"HTTP 404":"网络超时",text:JSON.stringify(table)}})));
+   }};
+   const api=vm.runInNewContext(section("function createAcademicSync()", "const academicSync = createAcademicSync();")+
+     "const academicSync=createAcademicSync();"+
+     section("async function fetchExamsFromWebView","function requestGradesViaBridge")+
+     section("let pendingGradeSync;","async function fetchFromWebView")+
+     section("function beginLoginSync","async function login()")+"\n({beginLoginSync,academicSync,syncGrades})",ctx);
+   const job=api.beginLoginSync(1),tap=api.academicSync.query("plan");
+   assert.equal(api.syncGrades(),job.gradePromise);
+   assert.deepEqual(calls,["schedule"]);
+   if(mode==="pause")blocked=true;
+   if(mode==="switch")state.dataEpoch++;
+   ready();const failures=await job.done;
+   if(mode==="local404"){
+     assert.deepEqual([...failures],["学习计划"]);
+     assert.equal(calls.filter(k=>k==="plan").length,1);
+     continue;
+   }
+   if(mode==="retry")assert.equal(failures.length,0);
+   if(mode==="pause"||mode==="switch"){
+     assert.deepEqual(calls,["schedule"]);assert.ok(!(await tap)?.value);
+   }else{
+     assert.deepEqual(calls.slice(0,3),["schedule","exams","grades"]);
+     assert.equal((await tap).value.rows[0][0],"数学");
+     assert.equal(api.academicSync.cached("cet").rows[0][2],"520");
+     assert.equal(calls.filter(k=>k==="audit").length,1);
+     assert.equal(calls.length,mode==="normal"?6:7);
+   }
+ }
+});
+test("教务内置页正文及 iframe 返回不存在页面时立即停止读取",()=>{
+ for(const msg of ["404 Not Found","您访问的页面不存在"]){
+   const {context:c,doc,read}=schoolReader();
+   c.location.pathname="/xsjxjhxx!xsjxjhList.action";
+   c.document=doc([]);c.document.body.innerText=msg;
+   assert.equal(read("plan"),"missingPage");
+   c.document=doc([{jhlxmc:"培养方案",jxjhdm:"a"}]);
+   const frame={remove(){}};
+   c.document.createElement=()=>frame;
+   read("plan");
+   const d=doc([]);d.body.innerText=msg;
+   frame.contentWindow={location:{pathname:"/xsjxjhxx!jxjhKc.action"},document:d};
+   assert.equal(read("plan"),"missingPage");
+ }
+});
+
+test("隐藏教务表格返回HTTP 200错误正文，空白页面也能停止查询",()=>{
+ const {context:c,doc,read}=schoolReader();
+ c.location.pathname="/xskjcjxx!kjcjList.action";
+ let handler;
+ c.document=doc([]);c.document.defaultView=c;
+ c.jQuery=()=>({on:(name,fn)=>handler=fn});c.jQuery.fn={on:true};
+ assert.equal(read("cet"),undefined);
+ handler(null,{status:200,responseText:'{"code":404}'});
+ assert.equal(read("cet"),undefined);
+ handler(null,{status:200,responseText:"<html><body>404 Not Found</body></html>"});
+ assert.equal(read("cet"),"missingPage");
+});
+
+test("已结课未出分不列为待修，同次考试缓存保留已修，撤销后不计",()=>{
+ const table={cols:["计划类型","培养计划","课程编号","课程名称","学分"],rows:[["主修","A","C","课程","3"]]};
+ const run=(grades,week)=>studyPlans(table,grades,[{courseCode:"C",week:8}],{termCode:"202601",week})[0];
+ const cached={courseCode:"C",scoreCode:"123",termCode:"202601",score:"80",credit:3,gradeStatus:"cached",scoreFromCache:true,matchedCachedScore:true};
+ assert.equal(run([{...cached,matchedCachedScore:false}],12).done,0);
+ assert.equal(run([],12).items[0].state,5);
+ for(const w of [5,12])assert.equal(run([cached],w).done,3);
+ assert.equal(run([{...cached,effective:"0"}],12).done,0);
 });

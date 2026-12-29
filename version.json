@@ -1,17 +1,17 @@
 {
-  "versionCode": 57,
-  "versionName": "3.1.1",
-  "releaseTitle": "广工课表 v3.1.1",
-  "sizeBytes": 456885,
-  "sha256": "B50C800738A9D70C5DD6312148019F128B01B2F3BC71B182A42E72CF492AEFD5",
-  "releaseUrl": "https://github.com/Qiudoumd/gdut-schedule/releases/tag/v3.1.1",
+  "versionCode": 58,
+  "versionName": "3.1.2",
+  "releaseTitle": "广工课表 v3.1.2",
+  "sizeBytes": 473269,
+  "sha256": "54B4184D17411DFDC8AE5889B2E653AE7A0B1AE6C49334A3537B5B4A4FD24311",
+  "releaseUrl": "https://github.com/Qiudoumd/gdut-schedule/releases/tag/v3.1.2",
   "downloadUrls": [
-    "https://gh-proxy.com/https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.1.1/gdut-schedule-v3.1.1-b57.apk",
-    "https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.1.1/gdut-schedule-v3.1.1-b57.apk"
+    "https://gh-proxy.com/https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.1.2/gdut-schedule-v3.1.2-b58.apk",
+    "https://github.com/Qiudoumd/gdut-schedule/releases/download/v3.1.2/gdut-schedule-v3.1.2-b58.apk"
   ],
   "notes": [
-    "在「学业」查看毕业学分进度和历次四六级成绩。",
-    "新增历史课表和自动备份，共享课表可切换两种布局。",
-    "修复提醒重复、学分统计异常和页面切换闪烁。"
+    "修复升级后好友课表、考试安排丢失及同步异常覆盖本地记录的问题。",
+    "修复课程成绩刷新后消失、分项和四六级记录缺失，以及部分同步失败未提示的问题。",
+    "修复学习计划缺课、修读状态和学分统计异常，减少教务异常时的重复请求。"
   ]
 }
